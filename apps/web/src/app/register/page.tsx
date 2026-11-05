@@ -164,7 +164,18 @@ function RegisterForm() {
         body: JSON.stringify({ ...form, phone: e164 }),
         credentials: 'include',
       });
-      if (!res.ok) throw new Error();
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        const message = Array.isArray(data?.message)
+          ? data.message.filter((value: unknown) => typeof value === 'string').join('\n')
+          : data?.message;
+        setError(
+          typeof message === 'string' && message.trim()
+            ? message
+            : '가입 정보 저장에 실패했습니다. 잠시 후 다시 시도해주세요.',
+        );
+        return;
+      }
       await refresh();
       goToDestination();
     } catch {
