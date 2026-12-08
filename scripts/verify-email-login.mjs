@@ -59,6 +59,14 @@ try {
 
   const pgPort = startContainer('pg', 'postgres:17-alpine', 5432, ['-e', 'POSTGRES_PASSWORD=isolated-email-test']);
   const redisPort = startContainer('redis', 'redis:7-alpine', 6379);
+  // A reset during container startup surfaces as an uncaught socket error, so wait
+  // until both servers answer over TCP before the first client connects.
+  for (const [kind, probe] of [['pg', ['pg_isready', '-h', '127.0.0.1']], ['redis', ['redis-cli', 'ping']]]) {
+    for (let attempt = 0; ; attempt++) {
+      try { docker(['exec', 'pds-email-test-' + kind + '-' + process.pid, ...probe]); break; }
+      catch (error) { if (attempt >= 80) throw error; await sleep(250); }
+    }
+  }
   database = new DataSource({
     type: 'postgres', host: '127.0.0.1', port: pgPort, username: 'postgres',
     password: 'isolated-email-test', database: 'postgres',
@@ -307,6 +315,44 @@ try {
     error => error.getStatus() === 503);
   offlineRedis.disconnect();
   console.log('Abuse/failure handling: origin checks, SSO rejection, blocked users, email/IP/global quotas, verification quota, delivery failures, and Redis fail-closed passed.');
+
+  await resetRates();
+  process.env.API_REVIEW_LOGIN_EMAIL = ' Review@Example.test ';
+  process.env.API_REVIEW_LOGIN_CODE = '482913';
+  const reviewer = client();
+  let mailed = emails.length;
+  let reviewRequest = await call(reviewer, 'post', '/auth/email/request', { email: 'review@example.test' });
+  assert.equal(emails.length, mailed, 'Review account must not be mailed');
+  assert.ok(!JSON.stringify(reviewRequest.body).includes('482913'));
+  payload = { email: 'review@example.test', challengeId: reviewRequest.body.challengeId, code: '482913' };
+  await verify(client(), payload, 400); // Still bound to the requesting browser.
+  await verify(reviewer, { ...payload, code: '482914' }, 400);
+  await verify(reviewer, payload);
+  assert.equal((await users.findOneByOrFail({ id: sessionId(reviewer) })).loginEmail, 'review@example.test');
+  await verify(reviewer, payload, 400); // Single use per challenge.
+  await call(reviewer, 'post', '/auth/email/request', { email: 'review@example.test' }, 429); // Cooldown applies.
+
+  await resetRates();
+  const linkPayload = await send(client(aliceId), 'review@example.test', 'link');
+  assert.equal(emails.length, mailed + 1, 'Linking the review email still requires a mailed code');
+  assert.equal(emails.at(-1).code, linkPayload.code);
+  await send(client(), 'not-review@example.test');
+  assert.equal(emails.length, mailed + 2, 'Other emails are unaffected');
+
+  await resetRates();
+  for (const [name, value] of [['API_REVIEW_LOGIN_CODE', '12345'], ['API_REVIEW_LOGIN_CODE', ''], ['API_REVIEW_LOGIN_EMAIL', '']]) {
+    const saved = process.env[name];
+    process.env[name] = value;
+    mailed = emails.length;
+    for (const key of await redis.keys('email-test:email-auth:cooldown:*')) await redis.del(key.replace('email-test:', ''));
+    const disabled = await send(client(), 'review@example.test');
+    assert.equal(emails.length, mailed + 1, 'Malformed or cleared review settings fall back to mailed codes');
+    if (disabled.code !== '482913') await verify(client(), { ...disabled, code: '482913' }, 400);
+    process.env[name] = saved;
+  }
+  delete process.env.API_REVIEW_LOGIN_EMAIL;
+  delete process.env.API_REVIEW_LOGIN_CODE;
+  console.log('Review account: fixed code for one login email only, no mail, limits kept, off when unset.');
 
   await call(alice, 'delete', '/auth/email/link', {}, 400); // Email-only account cannot lose its last login.
   await socialAccounts.save(socialAccounts.create({ userId: aliceId, provider: 'google', providerUserId: 'alice-google' }));
