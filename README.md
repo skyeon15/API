@@ -63,6 +63,8 @@ Doppler의 `api-platform` config에 아래 값을 설정합니다. 키는 저장
 | `API_EMAIL_OTP_SECRET` | 32자 이상의 임의 HMAC 키. 생략 시 `API_JWT_SECRET` 사용 |
 | `API_EMAIL_OTP_HOURLY_LIMIT` | 전체 시간당 발송 한도. 기본 300 |
 | `API_WEB_URL` | 이메일 인증 요청을 허용할 웹 출처. 실제 브라우저 주소와 일치해야 함 |
+| `API_REVIEW_LOGIN_EMAIL` | PG 심사용 계정의 로그인 이메일. 이 주소만 고정 코드로 로그인 |
+| `API_REVIEW_LOGIN_CODE` | 심사용 고정 인증코드(숫자 6자리). 둘 중 하나라도 비우면 꺼짐 |
 
 키·발신 주소·충분한 길이의 HMAC 키가 없으면 이메일 인증을 비활성화합니다.
 `1792800000000-AddEmailLogin` 마이그레이션은 API 부팅 시 자동 적용되며, 기존 이메일을 로그인 수단으로 자동 전환하지 않습니다.

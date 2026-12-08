@@ -56,6 +56,16 @@ export class EmailAuthService {
     return parsed.data;
   }
 
+  // PG reviewers cannot read our mailbox, so one designated account signs in with a
+  // fixed code. Login only: a fixed code must never prove ownership when linking.
+  // Clearing either variable (or a malformed code) turns it off.
+  private reviewCode(email: string, purpose: Purpose) {
+    const reviewEmail = process.env.API_REVIEW_LOGIN_EMAIL?.trim().toLowerCase();
+    const code = process.env.API_REVIEW_LOGIN_CODE?.trim() || '';
+    return purpose === 'login' && reviewEmail && email === reviewEmail && /^\d{6}$/.test(code)
+      ? code : null;
+  }
+
   private activeKey(email: string, purpose: Purpose, userId: string) {
     return `email-auth:active:${this.digest('identity', email, purpose, userId)}`;
   }
@@ -84,7 +94,8 @@ export class EmailAuthService {
     if (purpose === 'link') await this.requireActiveUser(userId);
     const challengeId = randomBytes(32).toString('hex');
     const binding = randomBytes(32).toString('hex');
-    const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const reviewCode = this.reviewCode(email, purpose);
+    const code = reviewCode ?? randomInt(0, 1_000_000).toString().padStart(6, '0');
     const challengeKey = `email-auth:challenge:${challengeId}`;
     const activeKey = this.activeKey(email, purpose, userId);
     const configuredLimit = Number(process.env.API_EMAIL_OTP_HOURLY_LIMIT || 300);
@@ -103,6 +114,12 @@ export class EmailAuthService {
     if (result[0] !== 1) this.rateLimited(result[1]);
 
     try {
+      // The review account gets no mail; rate limits and the challenge still apply.
+      if (reviewCode) {
+        const ready = await this.evaluate(READY_EMAIL_CODE, [challengeKey, activeKey], [challengeId]);
+        if (ready !== 1) throw new Error('Challenge expired');
+        return { challengeId, binding, expiresIn: CODE_TTL, retryAfter: 60 };
+      }
       const intent = purpose === 'link' ? '로그인 이메일 연결' : '로그인';
       const text = `파란대나무숲 ${intent} 인증코드: ${code}\n\n5분 안에 요청한 화면에 입력해주세요.\n본인이 요청하지 않았다면 이 메일을 무시해주세요. 인증코드를 다른 사람에게 알려주지 마세요.`;
       // Native fetch avoids the app's axios interceptor, which logs request bodies.
