@@ -8,7 +8,7 @@
  * 무료이고 키가 필요 없다.
  */
 
-const SRC = 'https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
+const SRC = 'https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
 
 export type PostcodeResult = {
   /** 5자리 우편번호 */
