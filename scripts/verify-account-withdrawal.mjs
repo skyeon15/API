@@ -60,6 +60,11 @@ try {
   const E = {};
   for (const [name, file] of Object.entries(entityFiles)) E[name] = (await compiled(file))[name];
 
+  // AdminJS(databases: [dataSource])가 모든 엔티티를 자동 등록하며 Model.getRepository() 를 부른다.
+  for (const [name, Entity] of Object.entries(E)) {
+    assert.equal(typeof Entity.getRepository, 'function', `${name} must extend BaseEntity (AdminJS boot)`);
+  }
+
   source = new DataSource({
     type: 'postgres', host: '127.0.0.1', port, username: 'postgres', password: 't', database: 'pds',
     entities: Object.values(E), migrations: [path.join(output, 'migrations/*.js')],
