@@ -130,7 +130,7 @@ try {
   assert.equal((await service.preview(ids.payer)).keepsPaymentRecords, true);
   assert.match((await service.preview(ids.seller)).blockedReason, /운영 권한/);
 
-  // 2) 결제 기록 없는 회원: 즉시 파기
+  // 2) 결제 기록 없는 회원: 계정에서는 지우고 최소 연락처는 분리보관(연동 서비스 주문이 있을 수 있다)
   await service.withdraw(ids.plain);
   const plain = await m.findOneBy(E.User, { id: ids.plain });
   assert.equal(plain.status, 'WITHDRAWN');
@@ -141,7 +141,10 @@ try {
     assert.equal(plain[key], null, `plain.${key} must be erased`);
   }
   assert.equal(plain.phoneVerified, false);
-  assert.equal(await m.countBy(E.WithdrawnUserArchive, { userId: ids.plain }), 0);
+  const plainArchive = await m.findOneBy(E.WithdrawnUserArchive, { userId: ids.plain });
+  assert.ok(plainArchive, '결제 기록이 없어도 분리보관한다');
+  assert.equal(plainArchive.reason, 'service_records');
+  assert.ok(plainArchive.name && plainArchive.name !== '탈퇴한 회원');
   assert.equal(await m.countBy(E.RefreshToken, { userId: ids.plain }), 0);
   assert.equal(await m.countBy(E.UserSocialAccount, { userId: ids.plain }), 0);
   assert.equal((await m.findOneBy(E.OauthGrant, { userId: ids.plain })).status, 'REVOKED');
@@ -156,6 +159,7 @@ try {
   assert.equal(archive.name, '이름-2');
   assert.equal(archive.email, 'u2@example.test');
   assert.equal(archive.phone, '01012345678');
+  assert.equal(archive.reason, 'payment_records');
   const years = (archive.retainUntil - archive.createdAt) / (365.25 * 86400000);
   assert.ok(years > 4.99 && years < 5.01, `retention ${years}y`);
   const payer = await m.findOneBy(E.User, { id: ids.payer });
@@ -195,7 +199,7 @@ try {
   await assert.rejects(controller.withdrawn(basic('store-a', 'wrong')), /서비스 인증/);
   await assert.rejects(controller.withdrawn(basic('store-a', 'secret-a'), 'bad'), /after 형식/);
 
-  console.log('Account withdrawal: erase without payments, 5-year archive with payments, operator block, manual sweep, archive purge, service withdrawn feed passed.');
+  console.log('Account withdrawal: always 5-year archive (service_records/payment_records), operator block, manual sweep, archive purge, service withdrawn feed passed.');
 } finally {
   await source?.destroy().catch(() => {});
   try { docker('rm', '-f', container); } catch { /* already gone */ }

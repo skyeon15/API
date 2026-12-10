@@ -30,8 +30,8 @@ type CardToRelease = Pick<PaymentMethod, 'id' | 'provider' | 'billingKey'>;
 /**
  * 회원 탈퇴. 계정 행은 지우지 않고(연동 서비스·결제 기록이 id 로 매달려 있다) 개인정보만 비운다.
  *
- * - 결제 기록이 있으면 최소 연락처(이름·메일·전화)를 `withdrawn_user_archives` 에 분리보관하고
- *   기한이 지나면 지운다. 없으면 그대로 파기한다.
+ * - 최소 연락처(이름·메일·전화)는 언제나 `withdrawn_user_archives` 에 5년 분리보관하고 기한이 지나면 지운다.
+ *   플랫폼에 결제 기록이 없어도 연동 서비스의 주문이 있을 수 있어서다(2026-12-10 사용자 결정).
  * - 연동 서비스는 `/sso/members/withdrawn` 으로 탈퇴자를 가져가 자기 데이터를 정리한다.
  *   그래서 동의(oauth_grants)는 지우지 않고 REVOKED 로 남긴다 — 지우면 어느 서비스 회원이었는지 잃는다.
  * - AdminJS 에서 상태만 WITHDRAWN 으로 바꾼 계정(withdrawnAt 없음)도 주기 점검이 같은 처리로 마무리한다.
@@ -99,19 +99,19 @@ export class AccountWithdrawalService implements OnModuleInit, OnModuleDestroy {
         if (reason) throw new BadRequestException(reason);
       }
 
+      // 결제 기록이 플랫폼에 없어도 언제나 분리보관한다. 연동 서비스(bbforest 등)의 주문은
+      // 플랫폼이 모르므로, 여기서 «거래 없음»으로 보고 파기하면 그 주문의 주문자를 확인할 수 없게 된다.
       keepsPaymentRecords = await this.hasPaymentRecords(m, userId);
-      if (keepsPaymentRecords) {
-        const retainUntil = new Date();
-        retainUntil.setFullYear(retainUntil.getFullYear() + PAYMENT_RECORD_RETENTION_YEARS);
-        await m.upsert(WithdrawnUserArchive, {
-          userId,
-          name: user.name || null,
-          email: user.email || user.loginEmail || null,
-          phone: user.phone || null,
-          reason: 'payment_records',
-          retainUntil,
-        }, ['userId']);
-      }
+      const retainUntil = new Date();
+      retainUntil.setFullYear(retainUntil.getFullYear() + PAYMENT_RECORD_RETENTION_YEARS);
+      await m.upsert(WithdrawnUserArchive, {
+        userId,
+        name: user.name || null,
+        email: user.email || user.loginEmail || null,
+        phone: user.phone || null,
+        reason: keepsPaymentRecords ? 'payment_records' : 'service_records',
+        retainUntil,
+      }, ['userId']);
 
       cards = await m.find(PaymentMethod, {
         where: { userId, isActive: true }, select: ['id', 'provider', 'billingKey'],
