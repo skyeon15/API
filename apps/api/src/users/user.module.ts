@@ -23,6 +23,9 @@ import { AuthModule } from '../auth/auth.module.js';
 import { PaymentService } from './payment.service.js';
 import { StripeService } from './stripe.service.js';
 import { ServiceWebhookService } from './service-webhook.service.js';
+import { AccountWithdrawalService } from './account-withdrawal.service.js';
+import { AccountWithdrawalController } from './account-withdrawal.controller.js';
+import { WithdrawnUserArchive } from './entities/withdrawn-user-archive.entity.js';
 
 @Module({
   imports: [
@@ -38,6 +41,7 @@ import { ServiceWebhookService } from './service-webhook.service.js';
       VerificationCode,
       ApiKey,
       OauthClient,
+      WithdrawnUserArchive,
     ]),
     forwardRef(() => AuthModule),
     HttpModule,
@@ -50,8 +54,9 @@ import { ServiceWebhookService } from './service-webhook.service.js';
     PayappWebhookController,
     StripeWebhookController,
     StripeConfigController,
+    AccountWithdrawalController,
   ],
-  providers: [PaymentService, StripeService, ServiceWebhookService],
+  providers: [PaymentService, StripeService, ServiceWebhookService, AccountWithdrawalService],
   exports: [TypeOrmModule, PaymentService, StripeService, ServiceWebhookService],
 })
 export class UserModule {}

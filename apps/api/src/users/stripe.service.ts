@@ -60,6 +60,24 @@ export class StripeService {
     return this._stripe;
   }
 
+  /** 회원 탈퇴용. Stripe 쪽 실패가 탈퇴를 막지 않게 로그만 남긴다(우리 DB 에서는 이미 못 쓰게 된다). */
+  async detachQuietly(paymentMethodId: string): Promise<void> {
+    try {
+      await this.stripe.paymentMethods.detach(paymentMethodId);
+    } catch (err: any) {
+      this.logger.warn(`[Stripe] 탈퇴 카드 detach 실패(무시): ${err?.message}`);
+    }
+  }
+
+  /** 회원 탈퇴용. Customer 에 남은 이름·메일을 지운다. 결제 기록은 Stripe 쪽에 그대로 남는다. */
+  async deleteCustomerQuietly(customerId: string): Promise<void> {
+    try {
+      await this.stripe.customers.del(customerId);
+    } catch (err: any) {
+      this.logger.warn(`[Stripe] 탈퇴 Customer 삭제 실패(무시): ${err?.message}`);
+    }
+  }
+
   private normalizeCurrency(currency?: string): string {
     const c = (currency || 'krw').trim().toLowerCase();
     if (!/^[a-z]{3}$/.test(c)) {

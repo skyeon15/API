@@ -88,6 +88,10 @@ export class User extends BaseEntity {
   @Column({ type: 'enum', enum: UserStatus, default: UserStatus.ACTIVE })
   status: UserStatus;
 
+  // 탈퇴 처리(개인정보 정리)가 끝난 시각. 연동 서비스가 이 순서로 탈퇴자를 가져간다.
+  @Column({ type: 'timestamptz', nullable: true })
+  withdrawnAt: Date | null;
+
   @Column({
     type: 'text',
     array: true,

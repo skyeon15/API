@@ -9,6 +9,7 @@ import {
   Delete,
   Query,
   UnauthorizedException,
+  BadRequestException,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -17,6 +18,7 @@ import { Repository } from 'typeorm';
 import { OauthClient } from './entities/oauth-client.entity.js';
 import { OauthGrant, GrantStatus } from './entities/oauth-grant.entity.js';
 import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
+import { UserStatus } from '../users/entities/user.entity.js';
 
 function positiveInteger(value: string | undefined, fallback: number, max: number) {
   const number = Number(value);
@@ -77,6 +79,44 @@ export class SsoMembersController {
       .limit(perPage)
       .getRawMany<MemberRow>();
     return { items: rows.map(scopedMember), total, page, perPage };
+  }
+
+  /**
+   * 이 서비스를 쓴 적이 있는 탈퇴 회원. 서비스는 받아 간 id 로 자기 쪽 개인정보를 정리한다.
+   * 웹훅이 아니라 «가져가기»인 이유: 서비스가 죽어 있던 동안의 탈퇴도 놓치지 않는다.
+   * 커서는 마지막 항목의 `cursor` 를 그대로 `after` 에 넘긴다(같은 시각의 탈퇴도 빠지지 않게 id 를 함께 쓴다).
+   */
+  @Get('withdrawn')
+  @Header('Cache-Control', 'private, no-store')
+  async withdrawn(
+    @Headers('authorization') authorization: string | undefined,
+    @Query('after') after?: string,
+    @Query('limit') requestedLimit?: string,
+  ) {
+    const client = await this.authenticate(authorization);
+    const limit = positiveInteger(requestedLimit, 100, 500);
+    const query = this.grants.createQueryBuilder('grant')
+      .innerJoin('grant.user', 'user')
+      .select(['user.id AS "id"', 'user.withdrawnAt AS "withdrawnAt"'])
+      .where('grant.clientId = :clientId', { clientId: client.clientId })
+      .andWhere('user.status = :status', { status: UserStatus.WITHDRAWN })
+      .andWhere('user.withdrawnAt IS NOT NULL');
+    if (after) {
+      const [at, id] = after.split('_');
+      const afterAt = new Date(at);
+      if (Number.isNaN(afterAt.getTime()) || !/^[0-9a-f-]{36}$/i.test(id ?? '')) {
+        throw new BadRequestException('after 형식이 올바르지 않습니다.');
+      }
+      query.andWhere("(date_trunc('milliseconds', user.withdrawnAt), user.id) > (:afterAt, :afterId)", { afterAt, afterId: id });
+    }
+    const rows = await query.orderBy('user.withdrawnAt', 'ASC').addOrderBy('user.id', 'ASC')
+      .limit(limit).getRawMany<{ id: string; withdrawnAt: Date }>();
+    return {
+      items: rows.map((row) => {
+        const withdrawnAt = new Date(row.withdrawnAt).toISOString();
+        return { id: row.id, withdrawnAt, cursor: `${withdrawnAt}_${row.id}` };
+      }),
+    };
   }
 
   @Get(':id')

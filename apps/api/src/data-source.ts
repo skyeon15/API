@@ -8,6 +8,7 @@ import { ServiceCustomer } from './users/entities/service-customer.entity.js';
 import { ServiceWebhook } from './users/entities/service-webhook.entity.js';
 import { PayappSeller } from './users/entities/payapp-seller.entity.js';
 import { PaymentTransaction } from './users/entities/payment-transaction.entity.js';
+import { WithdrawnUserArchive } from './users/entities/withdrawn-user-archive.entity.js';
 import { CashReceipt } from './users/entities/cash-receipt.entity.js';
 import { VerificationCode } from './users/entities/verification-code.entity.js';
 import { RefreshToken } from './auth/entities/refresh-token.entity.js';
@@ -50,6 +51,7 @@ export const AppDataSource = new DataSource({
     AlimtalkChannel,
     AlimtalkTemplate,
     AlimtalkMessage,
+    WithdrawnUserArchive,
   ],
   migrations: ['src/migrations/*.ts'],
   migrationsTransactionMode: 'each',
