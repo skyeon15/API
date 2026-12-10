@@ -124,9 +124,8 @@ export default function WithdrawPage() {
               <section className="space-y-2">
                 <h2 className="font-semibold">개인정보</h2>
                 <p>
-                  {preview.keepsPaymentRecords
-                    ? '결제 기록이 있어 이름·이메일·전화번호는 전자상거래법에 따라 5년 동안 따로 보관한 뒤 파기합니다. 그 밖의 정보는 바로 파기합니다.'
-                    : '계정에 저장된 개인정보는 바로 파기합니다.'}
+                  이름·이메일·전화번호는 주문·결제 기록 확인을 위해 전자상거래법에 따라 5년 동안 따로 보관한 뒤 파기합니다.
+                  그 밖의 정보는 바로 파기합니다.
                 </p>
                 <p className="text-muted-foreground">
                   각 서비스의 주문 기록도 같은 법에 따라 해당 서비스가 보관 기간 동안 따로 보관합니다.
