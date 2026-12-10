@@ -26,6 +26,7 @@
 - 로그인 수단: 소셜 3종 + **Resend 이메일 일회용 코드**. 신규 이메일은 가입 가능하고, 기존 계정은 로그인 상태에서 이메일 소유를 인증해 연결한다. `users.loginEmail`은 수정 가능한 연락처 `email`과 별개이며 자동 연결/백필 금지. 프로필에서 연결·변경·해제 가능. 마지막 로그인 수단은 해제 불가. 이메일 세션은 `refresh_tokens.sessionExpiresAt`으로 1시간 절대 만료하며 쿠키는 세션 쿠키다. 코드 5분/5회/1회용, Redis Lua 원자 처리·장애 시 거부, HMAC 저장, 브라우저·용도·사용자 바인딩. `API_RESEND_API_KEY`, `API_RESEND_FROM`, `API_EMAIL_OTP_SECRET`은 Doppler에서 관리. 검증: `node scripts/verify-email-login.mjs` (격리 Docker PostgreSQL/Redis, 메일 대체 응답).
 - PG 심사용 계정: `API_REVIEW_LOGIN_EMAIL`의 주소 하나만 `API_REVIEW_LOGIN_CODE`(숫자 6자리) 고정 코드로 로그인한다(심사자는 메일함을 못 본다). 로그인 용도에만 적용하고 이메일 연결에는 메일 코드를 그대로 요구한다. 메일은 보내지 않으며 발송·검증 한도, 5회 시도, 브라우저 바인딩, 1시간 세션은 그대로다. 둘 중 하나를 비우거나 형식이 틀리면 꺼진다. 심사가 끝나면 Doppler에서 비운다. 서비스 관리자 권한을 주지 않는다.
 - 소셜 로그인은 인증된 `(provider, providerUserId)`로만 사용자를 찾는다. 기존 세션이나 이메일·CI 일치로 새 소셜 계정을 기존 사용자에게 연결하지 않는다. 이미 저장된 연결은 계속 로그인에 사용하며, 처음 인증한 소셜 계정은 신규 가입한다. 이메일·CI가 기존 사용자와 충돌하면 400으로 기존 로그인 수단 사용을 안내한다. 프로필에는 저장된 로그인 계정 조회·해제만 제공한다. 검증: `node scripts/verify-social-login.mjs`.
+- 계정 상태: `users.status`가 `ACTIVE`가 아니면(`WITHDRAWN` 탈퇴·`BLOCKED` 차단) 새 토큰을 하나도 내주지 않는다. 이메일 로그인·소셜 로그인(기존 연결)·`/auth/authorize`·`/auth/token`·세션 갱신·SSO 리프레시가 모두 `assertActive`로 401을 낸다. 이미 나간 액세스 토큰(15분)은 만료까지 유효하므로 즉시 끊으려면 `refresh_tokens`도 지운다. 탈퇴 기능(화면·API·개인정보 파기·연동 서비스 통지)은 아직 없고 상태는 AdminJS에서 손으로 바꾼다(2026-12-10). 검증: `verify-social-login.mjs`에 탈퇴·차단 케이스 포함.
 - **미구현**: `.well-known/openid-configuration`(discovery), PKCE — 클라이언트는 secret 보관 가능한 confidential(백엔드)이어야 함
 
 #### 토큰 분리 — SSO 토큰은 세션이 아니다
