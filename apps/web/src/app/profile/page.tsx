@@ -456,8 +456,10 @@ export default function ProfilePage() {
                 <span className="text-muted-foreground">ID</span>
                 <span className="text-[10px] font-mono">{user.id}</span>
               </div>
-              {/* <Separator className="my-2" /> */}
-              {/* <Button variant="destructive" className="w-full" size="sm">회원 탈퇴</Button> */}
+              <Separator className="my-2" />
+              <Link href="/profile/withdraw" className="block text-center text-xs text-muted-foreground hover:text-destructive">
+                회원 탈퇴
+              </Link>
             </CardContent>
           </Card>
         </div>
