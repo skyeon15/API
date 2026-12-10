@@ -89,7 +89,7 @@ try {
   };
   const seedUser = (id, data = {}) => {
     const user = { id, name: 'Existing User', email: `${id}@example.test`, phone: null,
-      birthDate: null, ...data };
+      birthDate: null, status: 'ACTIVE', ...data };
     user.save = async () => { writes++; return user; };
     users.push(user);
     return user;
@@ -143,6 +143,19 @@ try {
     assert.equal(accounts[0].userId, owner.id);
   }
 
+  // Withdrawn or blocked owners cannot come back through an existing social link.
+  for (const status of ['WITHDRAWN', 'BLOCKED']) {
+    for (const provider of ['kakao', 'naver', 'google']) {
+      reset();
+      const owner = seedUser('inactive-owner', { status });
+      accounts.push({ provider, providerUserId: profile.providerUserId, userId: owner.id });
+      const before = snapshot();
+      const response = await callback(provider, undefined, 401);
+      assert.equal(response.headers['set-cookie'], undefined, `${status}/${provider}: no session cookie`);
+      assert.equal(snapshot(), before, `${status}/${provider}: rejection must not issue tokens or modify data`);
+    }
+  }
+
   // Preserve users that already have several social identities linked.
   reset();
   const legacy = seedUser('legacy-user', { email: profile.email, phone: '01087654321', birthDate: '1980-03-04' });
@@ -175,7 +188,7 @@ try {
   assertSession(await callback('google'), users[0].id);
   assert.equal(users[0].name, '');
   assert.equal(users[0].phoneVerified, false);
-  console.log('Social login: all 3 providers ignore unrelated sessions; existing links preserved; email/CI merging rejected; new signup passed.');
+  console.log('Social login: all 3 providers ignore unrelated sessions; existing links preserved; withdrawn/blocked owners rejected; email/CI merging rejected; new signup passed.');
 } finally {
   await app?.close();
   rmSync(output, { recursive: true, force: true });

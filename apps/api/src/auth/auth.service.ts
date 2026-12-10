@@ -82,6 +82,9 @@ export class AuthService {
       throw new BadRequestException('허용되지 않은 리다이렉트 주소입니다.');
     }
 
+    // 세션 쿠키(15분)가 남아 있어도 탈퇴·차단 뒤에는 연동 서비스에 코드를 내주지 않는다.
+    this.assertActive(await this.getUserById(params.userId));
+
     const code = randomBytes(20).toString('hex');
     const codeData = JSON.stringify({
       userId: params.userId,
@@ -124,6 +127,7 @@ export class AuthService {
     await this.redis.del(`auth_code:${code}`);
 
     const user = await this.getUserById(codeData.userId);
+    this.assertActive(user);
     // 연동 서비스에 나가는 토큰은 세션 토큰과 구분돼야 한다 — 표식이 없으면 이 토큰을
     // 쿠키에 실어 본인 전용 API 를 호출할 수 있다(scope 우회).
     const accessToken = this.issueAccessToken(user.id, {
@@ -309,6 +313,8 @@ export class AuthService {
     if (socialAccount) {
       // 유저 정보 보강 (기존 유저 정보가 누락된 경우 소셜 정보로 채워줌)
       const user = socialAccount.user;
+      // 🔴 소셜 로그인은 상태를 안 봐서 탈퇴(WITHDRAWN)·차단 계정이 그대로 다시 들어왔다(2026-12-10).
+      this.assertActive(user);
       let updated = false;
       if (!user.name && profile.name) {
         user.name = profile.name;
@@ -661,6 +667,8 @@ export class AuthService {
       });
     }
 
+    this.assertActive(await this.getUserById(record.userId));
+
     // Rotate: 기존 토큰 삭제 후 새로 발급
     const consumed = await this.refreshTokenRepo.delete({ id: record.id, token });
     if (consumed.affected !== 1) throw new UnauthorizedException('이미 사용한 리프레시 토큰입니다.');
@@ -708,6 +716,9 @@ export class AuthService {
         '이 클라이언트에 발급된 리프레시 토큰이 아닙니다.',
       );
     }
+
+    // 연동 서비스 리프레시 토큰은 30일이라, 여기서 안 막으면 탈퇴 뒤에도 그만큼 이어진다.
+    this.assertActive(await this.getUserById(record.userId));
 
     const grant = await this.oauthGrantRepo.findOneBy({
       userId: record.userId,
@@ -761,6 +772,13 @@ export class AuthService {
       status: u.status,
       createdAt: u.createdAt,
     };
+  }
+
+  /** 탈퇴·차단 계정은 어떤 길로도 새 토큰을 받지 못한다. 이메일 로그인 쪽 검사와 같은 문구다. */
+  private assertActive(user: User): void {
+    if (user.status !== UserStatus.ACTIVE) {
+      throw new UnauthorizedException('로그인할 수 없는 계정입니다.');
+    }
   }
 
   async getUserById(id: string): Promise<User> {
