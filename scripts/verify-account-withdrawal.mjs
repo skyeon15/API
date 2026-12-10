@@ -99,6 +99,9 @@ try {
     nickname: '닉', stripeCustomerId: `cus_${id.slice(-1)}`, metadata: { a: 1 }, ...extra,
   });
   for (const id of Object.values(ids)) await seedUser(id);
+  // 계정 병합으로 WITHDRAWN 이 된 옛 계정(탈퇴가 아니다)
+  const mergedId = '20000000-0000-4000-8000-000000000006';
+  await seedUser(mergedId, { status: 'WITHDRAWN', metadata: { mergedIntoUserId: ids.other } });
   await m.insert(E.OauthClient, [
     { clientId: 'store-a', clientSecret: 'secret-a', clientName: '상점 A', redirectUris: 'https://a.test/cb' },
     { clientId: 'store-b', clientSecret: 'secret-b', clientName: '상점 B', redirectUris: 'https://b.test/cb' },
@@ -182,6 +185,10 @@ try {
   assert.equal(manual.email, null);
   assert.equal(await m.countBy(E.RefreshToken, { userId: ids.manual }), 0);
   assert.equal(await m.countBy(E.WithdrawnUserArchive, { userId: ids.payer }), 0);
+  const merged = await m.findOneBy(E.User, { id: mergedId });
+  assert.equal(merged.withdrawnAt, null, '병합된 옛 계정은 탈퇴 처리하지 않는다');
+  assert.equal(merged.email, 'u6@example.test');
+  assert.equal(await m.countBy(E.WithdrawnUserArchive, { userId: mergedId }), 0);
 
   // 6) 연동 서비스 목록: 자기 서비스 회원만, 커서로 이어 받기
   const controller = new SsoMembersController(
@@ -199,7 +206,7 @@ try {
   await assert.rejects(controller.withdrawn(basic('store-a', 'wrong')), /서비스 인증/);
   await assert.rejects(controller.withdrawn(basic('store-a', 'secret-a'), 'bad'), /after 형식/);
 
-  console.log('Account withdrawal: always 5-year archive (service_records/payment_records), operator block, manual sweep, archive purge, service withdrawn feed passed.');
+  console.log('Account withdrawal: merged accounts skipped, always 5-year archive (service_records/payment_records), operator block, manual sweep, archive purge, service withdrawn feed passed.');
 } finally {
   await source?.destroy().catch(() => {});
   try { docker('rm', '-f', container); } catch { /* already gone */ }

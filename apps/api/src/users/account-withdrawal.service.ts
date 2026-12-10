@@ -5,7 +5,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from '@nestjs/common';
-import { DataSource, EntityManager, IsNull, LessThan } from 'typeorm';
+import { DataSource, EntityManager, LessThan } from 'typeorm';
 import { User, UserRole, UserStatus } from './entities/user.entity.js';
 import { WithdrawnUserArchive } from './entities/withdrawn-user-archive.entity.js';
 import { PaymentTransaction } from './entities/payment-transaction.entity.js';
@@ -90,7 +90,9 @@ export class AccountWithdrawalService implements OnModuleInit, OnModuleDestroy {
     await this.dataSource.transaction(async (m) => {
       const user = await m.findOne(User, { where: { id: userId }, lock: { mode: 'pessimistic_write' } });
       if (!user) throw new BadRequestException('계정을 찾을 수 없습니다.');
-      const manualPending = user.status === UserStatus.WITHDRAWN && !user.withdrawnAt;
+      // 계정 병합으로 WITHDRAWN 이 된 옛 계정은 탈퇴가 아니다(사람은 병합된 계정으로 계속 쓴다).
+      const merged = Boolean(user.metadata?.mergedIntoUserId);
+      const manualPending = user.status === UserStatus.WITHDRAWN && !user.withdrawnAt && !merged;
       if (user.status !== UserStatus.ACTIVE && !manualPending) {
         throw new BadRequestException('탈퇴할 수 없는 계정 상태입니다.');
       }
@@ -156,9 +158,13 @@ export class AccountWithdrawalService implements OnModuleInit, OnModuleDestroy {
   /** 손으로 WITHDRAWN 으로 바꾼 계정 마무리 + 보관 기한이 지난 분리보관 파기 */
   async sweep(): Promise<void> {
     try {
-      const pending = await this.dataSource.manager.find(User, {
-        where: { status: UserStatus.WITHDRAWN, withdrawnAt: IsNull() }, select: ['id'],
-      });
+      const pending = await this.dataSource.manager.createQueryBuilder(User, 'user')
+        .select('user.id', 'id')
+        .where('user.status = :status', { status: UserStatus.WITHDRAWN })
+        .andWhere('user.withdrawnAt IS NULL')
+        // 병합된 옛 계정은 탈퇴 처리하지 않는다(위 complete 참고).
+        .andWhere("(user.metadata IS NULL OR user.metadata ->> 'mergedIntoUserId' IS NULL)")
+        .getRawMany<{ id: string }>();
       for (const { id } of pending) {
         try {
           await this.complete(id, true);
