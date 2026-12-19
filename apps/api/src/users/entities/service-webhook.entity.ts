@@ -26,6 +26,19 @@ export const SERVICE_WEBHOOK_EVENTS = [
 export type ServiceWebhookEvent = (typeof SERVICE_WEBHOOK_EVENTS)[number];
 
 /**
+ * 메일 전달 상태 이벤트. 결제 이벤트와 달리 **`events` 에 적어 둔 것만** 받는다 —
+ * 빈 배열(«전부»)로 등록해 둔 기존 결제 콜백에 모르는 이벤트가 흘러들지 않게 한다.
+ */
+export const MAIL_WEBHOOK_EVENTS = [
+  'mail.accepted',
+  'mail.delivered',
+  'mail.delayed',
+  'mail.bounced',
+  'mail.complained',
+  'mail.failed',
+] as const;
+
+/**
  * 결제 결과를 되돌려 받을 연동 서비스의 주소.
  *
  * 구독 단위가 **서비스(=API 키 소유자)** 인 이유: 키는 유출되면 갈아끼우는 물건이라

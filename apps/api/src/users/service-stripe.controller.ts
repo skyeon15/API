@@ -4,7 +4,6 @@ import {
   Controller,
   Delete,
   Get,
-  NotFoundException,
   Param,
   Post,
   Query,
@@ -19,10 +18,7 @@ import { ApiKeyOrSessionGuard } from '../common/guards/api-key-or-session.guard.
 import { Service } from '../common/decorators/service.decorator.js';
 import { StripeService } from './stripe.service.js';
 import { ServiceWebhookService } from './service-webhook.service.js';
-import {
-  ServiceWebhook,
-  SERVICE_WEBHOOK_EVENTS,
-} from './entities/service-webhook.entity.js';
+import { SERVICE_WEBHOOK_EVENTS } from './entities/service-webhook.entity.js';
 import { PaymentTransaction } from './entities/payment-transaction.entity.js';
 import {
   ChargeServiceCardDto,
@@ -53,8 +49,7 @@ import {
 export class ServiceStripeController {
   constructor(
     private readonly stripeService: StripeService,
-    @InjectRepository(ServiceWebhook)
-    private readonly webhookRepo: Repository<ServiceWebhook>,
+    private readonly webhooks: ServiceWebhookService,
     @InjectRepository(PaymentTransaction)
     private readonly txRepo: Repository<PaymentTransaction>,
   ) {}
@@ -194,65 +189,26 @@ export class ServiceStripeController {
   }
 
   // ── 결과를 되돌려 받을 주소 ─────────────────────────────────────────────
-  //
-  // 🔴 시크릿은 **만든 직후 한 번만** 평문으로 나간다. 목록에는 안 실린다 —
-  //    서명 검증의 근거라, 조회로 다시 꺼낼 수 있으면 키로서 값이 없다.
 
   @Get('webhooks')
   @ApiOperation({ summary: '등록한 콜백 주소 목록' })
-  async listWebhooks(@Req() req: any) {
-    const rows = await this.webhookRepo.find({
-      where: { userId: this.serviceUserId(req) },
-      order: { createdAt: 'DESC' },
-    });
-    return rows.map(({ secret: _secret, ...rest }) => rest);
+  listWebhooks(@Req() req: any) {
+    return this.webhooks.list(this.serviceUserId(req));
   }
 
   @Post('webhooks')
   @ApiOperation({ summary: '콜백 주소 등록(시크릿은 이때만 보여준다)' })
-  async createWebhook(@Req() req: any, @Body() body: UpsertServiceWebhookDto) {
-    const url = body?.url?.trim();
-    if (!url) throw new BadRequestException('url 이 필요합니다.');
-    let parsed: URL;
-    try {
-      parsed = new URL(url);
-    } catch {
-      throw new BadRequestException('url 이 올바르지 않습니다.');
-    }
-    // 🔴 http 를 허용하지 않는다 — 서명이 있어도 본문(금액·후원자)이 평문으로 흐른다.
-    if (parsed.protocol !== 'https:') {
-      throw new BadRequestException('콜백 주소는 https 여야 합니다.');
-    }
-    const events = (body.events ?? []).filter((e) =>
-      (SERVICE_WEBHOOK_EVENTS as readonly string[]).includes(e),
+  createWebhook(@Req() req: any, @Body() body: UpsertServiceWebhookDto) {
+    return this.webhooks.create(
+      this.serviceUserId(req),
+      body,
+      SERVICE_WEBHOOK_EVENTS,
     );
-    if ((body.events?.length ?? 0) !== events.length) {
-      throw new BadRequestException(
-        `events 는 ${SERVICE_WEBHOOK_EVENTS.join(', ')} 중에서만 고를 수 있습니다.`,
-      );
-    }
-
-    const secret = ServiceWebhookService.generateSecret();
-    const row = this.webhookRepo.create({
-      userId: this.serviceUserId(req),
-      url: parsed.toString(),
-      secret,
-      events,
-      isActive: body.isActive ?? true,
-    });
-    const saved = await this.webhookRepo.save(row);
-    return { ...saved, secret };
   }
 
   @Delete('webhooks/:id')
   @ApiOperation({ summary: '콜백 주소 삭제' })
-  async removeWebhook(@Req() req: any, @Param('id') id: string) {
-    const row = await this.webhookRepo.findOneBy({
-      id,
-      userId: this.serviceUserId(req),
-    });
-    if (!row) throw new NotFoundException('등록된 콜백 주소가 없습니다.');
-    await this.webhookRepo.remove(row);
-    return { success: true };
+  removeWebhook(@Req() req: any, @Param('id') id: string) {
+    return this.webhooks.remove(this.serviceUserId(req), id);
   }
 }
