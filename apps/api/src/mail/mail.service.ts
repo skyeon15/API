@@ -285,6 +285,8 @@ export class MailService {
         id: row.id,
         status: event.status,
         messageId: row.messageId,
+        // 한 소유자의 여러 서비스가 같은 콜백을 받는다. 자기 메일인지는 이 키로 가린다.
+        idempotencyKey: row.idempotencyKey,
         occurredAt: event.occurredAt.toISOString(),
       },
       event.occurredAt,

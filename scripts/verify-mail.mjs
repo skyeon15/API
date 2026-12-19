@@ -232,7 +232,7 @@ try {
   assert.ok(ServiceWebhookService.verify(hook.secret, delivered.body, delivered.headers['x-pds-signature']));
   assert.deepEqual(JSON.parse(delivered.body), {
     id: 'evt_msg_delivered', event: 'mail.delivered', createdAt: '2026-12-19T00:00:10.000Z',
-    data: { id: first.id, status: 'delivered', messageId: `<${row.providerId}@mail.example>`, occurredAt: '2026-12-19T00:00:10.000Z' },
+    data: { id: first.id, status: 'delivered', messageId: `<${row.providerId}@mail.example>`, idempotencyKey: 'order-1', occurredAt: '2026-12-19T00:00:10.000Z' },
   });
   await http.delete('/mail/webhooks/' + hook.id).set('Authorization', 'Bearer other-mail-key').expect(404);
   await http.delete('/mail/webhooks/' + hook.id).set('Authorization', 'Bearer mail-key').expect(200);

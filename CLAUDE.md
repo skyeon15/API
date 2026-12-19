@@ -270,6 +270,8 @@ allowedScopes 를 검사해야 한다. 🔴 지금 켜면 **allowedScopes 가 �
 - **상태 갱신**: 발송처 웹훅 `POST /webhooks/mail`(서명 검증, `API_RESEND_WEBHOOK_SECRET`) → `mail_messages.status` 갱신 →
   보낸 서비스의 콜백으로 `mail.<상태>` 전달(`ServiceWebhookService.dispatchEvent`, 결제 콜백과 같은 `X-PDS-Signature`).
   늦게 온 «접수»는 «도착»을 되돌리지 않는다. 웹훅을 못 받은 건은 `GET` 때 발송처에 물어 채운다(30초에 한 번)
+- 🔴 **콜백은 소유자 단위다**: 운영의 API 키는 전부 한 계정 소유라, 한 서비스가 등록한 메일 콜백에 다른 서비스 메일의 이벤트도 간다.
+  그래서 이벤트에 보낸 쪽의 `idempotencyKey` 를 싣는다 — 받는 서비스는 자기 키 접두사(paran-mkt 는 `paran-`)로 가린다
 - **콜백 필터**: 메일 이벤트는 `events` 에 **적어 둔 것만** 받는다. 결제 콜백의 «빈 배열 = 전부»는 `payment.*` 에만 해당한다 —
   기존 결제 콜백에 모르는 이벤트가 흘러들지 않게 한 것이다
 - **통합 전 메일**: 서비스들이 옛 발송처 id 를 기록에 갖고 있다. `GET /mail/messages/:id` 는 우리 표에 없으면
