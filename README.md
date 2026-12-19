@@ -59,7 +59,8 @@ Doppler의 `api-platform` config에 아래 값을 설정합니다. 키는 저장
 | 환경변수 | 용도 |
 | --- | --- |
 | `API_RESEND_API_KEY` | Resend 발송 키 (`RESEND_API_KEY`도 대체 이름으로 지원) |
-| `API_RESEND_FROM` | 검증된 발신 주소. 예: `파란대나무숲 <no-reply@bbforest.net>` |
+| `API_MAIL_FROM` | 인증 메일의 검증된 발신 주소. 예: `파란대나무숲 <no-reply@bbforest.net>` (`API_RESEND_FROM`도 대체 이름으로 지원) |
+| `API_RESEND_WEBHOOK_SECRET` | 메일 전달 상태 웹훅(`/webhooks/mail`)의 서명 시크릿. 연동 서비스 메일 발송(`/mail/*`)에 사용 |
 | `API_EMAIL_OTP_SECRET` | 32자 이상의 임의 HMAC 키. 생략 시 `API_JWT_SECRET` 사용 |
 | `API_EMAIL_OTP_HOURLY_LIMIT` | 전체 시간당 발송 한도. 기본 300 |
 | `API_WEB_URL` | 이메일 인증 요청을 허용할 웹 출처. 실제 브라우저 주소와 일치해야 함 |

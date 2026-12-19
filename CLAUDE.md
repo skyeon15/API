@@ -4,7 +4,7 @@
 
 ## 구조
 
-- `apps/api` — NestJS (**ESM**), 포트 10151. 주요 모듈: `users`(프로필·결제), `auth`, `admin`(API 키), `alimtalk`, `audit`, `common`(가드·유틸), `migrations`
+- `apps/api` — NestJS (**ESM**), 포트 10151. 주요 모듈: `users`(프로필·결제), `auth`, `admin`(API 키), `alimtalk`, `mail`, `audit`, `common`(가드·유틸), `migrations`
 - `apps/web` — Next.js 15, 포트 10150. `/api/*`를 API(10151)로 리버스프록시(`next.config.ts` rewrites). 브라우저는 항상 상대경로 `/api/*` 호출
 - 운영: **단일 이미지**(api+web 동시 구동, `Dockerfile`+`docker-entrypoint.sh`) → `./build.sh`로 GHCR push → Coolify 배포. 공개 도메인 `https://platform.bbforest.net` (Cloudflare → Caddy → web 10150 → rewrite → api 10151)
 - env는 **Doppler**(`api-platform` 프로젝트, prd/stg/dev). 컨테이너는 `doppler run`으로 부팅 시 주입. 컨벤션: API용 `API_` 접두사, web 클라이언트용 `NEXT_PUBLIC_`
@@ -23,7 +23,7 @@
 - 클라이언트 = `oauth_clients` 테이블: `redirectUris`, `allowedScopes`, 로그인 UI 브랜딩(`logoUrl`/`primaryColor`/`themeConfig`), `autoGrant`(내부 서비스 동의 생략). 사용자별 동의 이력은 `oauth_grants`
 - 서비스 회원 조회: `GET /sso/members`는 서버의 `Authorization: Basic base64(clientId:clientSecret)`로 자기 서비스의 ACTIVE 동의 계정만 조회한다. 이름·전화·이메일 검색, 최신 홈페이지 최초 로그인 순, 페이지당 최대 100명. `GET /sso/members/:id`는 같은 인증·동의 조건으로 회원 기본정보, 닉네임·생년월일, 전화번호 확인 여부, 계정 주소를 조회한다. 다른 서비스 회원과 철회한 동의는 404이며 CI·결제 고객 ID·수령 비밀키 등은 반환하지 않는다. 연락처와 검색은 계정별 동의 scope를 따르며 계정 생성일과 서비스 최초 로그인일을 구분한다. 관리자 UI를 가진 서비스는 자체 관리자 인증을 먼저 확인해야 한다. 응답은 `private, no-store`, Swagger에는 노출하지 않는다. 검증: `node scripts/verify-sso-members.mjs` (`MEMBERS_TEST_PGLITE`로 외부 PGlite 설치 경로 지정 가능).
 - 클라이언트 관리: 관리 콘솔 `/manage`의 SSO 섹션(**ADMIN role 전용**, `user.roles` 기준) ↔ API `/auth/clients` CRUD+시크릿 재발급(`sso-admin.controller.ts`, `ApiKeyOrSessionGuard`+`RolesGuard`, 문서 미노출). AdminJS(`/skyeon15`)에서도 가능하나 자동 발급 훅은 API 쪽에만 있음
-- 로그인 수단: 소셜 3종 + **Resend 이메일 일회용 코드**. 신규 이메일은 가입 가능하고, 기존 계정은 로그인 상태에서 이메일 소유를 인증해 연결한다. `users.loginEmail`은 수정 가능한 연락처 `email`과 별개이며 자동 연결/백필 금지. 프로필에서 연결·변경·해제 가능. 마지막 로그인 수단은 해제 불가. 이메일 세션은 `refresh_tokens.sessionExpiresAt`으로 1시간 절대 만료하며 쿠키는 세션 쿠키다. 코드 5분/5회/1회용, Redis Lua 원자 처리·장애 시 거부, HMAC 저장, 브라우저·용도·사용자 바인딩. `API_RESEND_API_KEY`, `API_RESEND_FROM`, `API_EMAIL_OTP_SECRET`은 Doppler에서 관리. 검증: `node scripts/verify-email-login.mjs` (격리 Docker PostgreSQL/Redis, 메일 대체 응답).
+- 로그인 수단: 소셜 3종 + **Resend 이메일 일회용 코드**. 신규 이메일은 가입 가능하고, 기존 계정은 로그인 상태에서 이메일 소유를 인증해 연결한다. `users.loginEmail`은 수정 가능한 연락처 `email`과 별개이며 자동 연결/백필 금지. 프로필에서 연결·변경·해제 가능. 마지막 로그인 수단은 해제 불가. 이메일 세션은 `refresh_tokens.sessionExpiresAt`으로 1시간 절대 만료하며 쿠키는 세션 쿠키다. 코드 5분/5회/1회용, Redis Lua 원자 처리·장애 시 거부, HMAC 저장, 브라우저·용도·사용자 바인딩. 인증 메일은 `mail` 모듈의 발송처(`MAIL_PROVIDER`)로 바로 보내며 기록에 남기지 않는다(아래 «메일 발송»). `API_RESEND_API_KEY`, `API_MAIL_FROM`(없으면 `API_RESEND_FROM`), `API_EMAIL_OTP_SECRET`은 Doppler에서 관리. 검증: `node scripts/verify-email-login.mjs` (격리 Docker PostgreSQL/Redis, 메일 대체 응답).
 - PG 심사용 계정: `API_REVIEW_LOGIN_EMAIL`의 주소 하나만 `API_REVIEW_LOGIN_CODE`(숫자 6자리) 고정 코드로 로그인한다(심사자는 메일함을 못 본다). 로그인 용도에만 적용하고 이메일 연결에는 메일 코드를 그대로 요구한다. 메일은 보내지 않으며 발송·검증 한도, 5회 시도, 브라우저 바인딩, 1시간 세션은 그대로다. 둘 중 하나를 비우거나 형식이 틀리면 꺼진다. 심사가 끝나면 Doppler에서 비운다. 서비스 관리자 권한을 주지 않는다.
 - 소셜 로그인은 인증된 `(provider, providerUserId)`로만 사용자를 찾는다. 기존 세션이나 이메일·CI 일치로 새 소셜 계정을 기존 사용자에게 연결하지 않는다. 이미 저장된 연결은 계속 로그인에 사용하며, 처음 인증한 소셜 계정은 신규 가입한다. 이메일·CI가 기존 사용자와 충돌하면 400으로 기존 로그인 수단 사용을 안내한다. 프로필에는 저장된 로그인 계정 조회·해제만 제공한다. 검증: `node scripts/verify-social-login.mjs`.
 - 계정 상태: `users.status`가 `ACTIVE`가 아니면(`WITHDRAWN` 탈퇴·`BLOCKED` 차단) 새 토큰을 하나도 내주지 않는다. 이메일 로그인·소셜 로그인(기존 연결)·`/auth/authorize`·`/auth/token`·세션 갱신·SSO 리프레시가 모두 `assertActive`로 401을 낸다. 이미 나간 액세스 토큰(15분)은 만료까지 유효하므로 즉시 끊으려면 `refresh_tokens`도 지운다. 검증: `verify-social-login.mjs`에 탈퇴·차단 케이스 포함.
@@ -245,6 +245,43 @@ allowedScopes 를 검사해야 한다. 🔴 지금 켜면 **allowedScopes 가 �
 - **중복 차단**: 알리고를 호출하기 **전에** Redis `SET NX`로 선점한다. 키 = sha256(채널·템플릿코드·수신번호·치환 끝난 본문/타이틀/서브타이틀/버튼·예약시각), TTL = `API_ALIMTALK_DEDUP_TTL_SEC`(기본 60초, `0`이면 비활성). 선점 실패 시 **발송하지 않고 200 + `data.duplicated: true`**로 직전 결과를 그대로 돌려준다 — 4xx/5xx를 주면 호출측 재시도 루프가 계속 돌기 때문. 알리고 호출 자체가 실패하면 선점을 풀어 정당한 재시도를 허용한다
 - **전송 성공 후 저장 실패는 500이 아니다**: 알리고 200을 받은 뒤의 DB 저장·감사로그 실패는 `logger.error`만 남기고 발송 성공 응답을 반환한다(`messageId: null`). 여기서 500을 던지면 이미 나간 메시지를 호출측이 재발송한다 — 실제 장애가 이 경로였다(엔티티에만 있던 `tplExtra`/`tplAdvert` 컬럼 누락 → INSERT 42703 → 500 → 재시도 폭주)
 - `RedisService.setIfAbsent(key, value, ttl)`가 선점 프리미티브. Redis 장애 시 인메모리 폴백(단일 인스턴스 한정)
+
+## 메일 발송 — `mail` 모듈 (2026-12-19)
+
+연동 서비스(hello·paran-mkt 등)는 발송처를 직접 부르지 않고 **플랫폼을 거쳐** 메일을 보낸다.
+발송처(지금은 Resend)와 그 키는 플랫폼만 안다 — 발송처를 바꿀 때 서비스들은 손대지 않는다.
+
+- **발송처 경계**: `mail/providers/mail-provider.ts` 의 `MailProvider` 인터페이스(`send`·`fetch`·`parseWebhook`).
+  구현체는 `resend.provider.ts` 하나이고, 고르는 곳은 `mail/mail-provider.module.ts` 의 `useClass` 한 줄이다.
+  🔴 발송처 고유 형식(필드명·이벤트 이름·서명 헤더·발송처 id)을 이 경계 밖으로 내보내지 않는다.
+  서비스에 나가는 것은 플랫폼 메일 id(`mail_messages.id`)와 플랫폼 상태(`MailStatus`)뿐이다
+- **엔드포인트**(`mail.controller.ts`, API 키 + `mail` 권한):
+  `POST /mail/send` · `GET /mail/messages/:id` · `GET/POST/DELETE /mail/webhooks`.
+  🔴 가드는 `ApiKeyGuard` 다. `ApiKeyOrSessionGuard` 는 로그인 세션이면 서비스 권한 검사 없이 통과하므로
+  여기 쓰면 아무 회원이나 우리 도메인으로 메일을 보낸다. 소유자(`userId`) 없는 키도 거부한다
+- **응답 코드가 «나갔는가»의 판정이다**: 201 접수 / 400·422 안 나감 / 502·503 모름.
+  서비스는 502·503 이면 같은 `idempotencyKey`(본문 또는 `Idempotency-Key` 헤더)로 다시 부른다.
+  키는 `mail_messages(ownerUserId, idempotencyKey)` 유니크로 막고, 발송처에는 `<소유자>/<키>` 로 넘긴다
+  (서비스끼리 키가 겹쳐도 남남). 접수된 키로 다시 오면 보내지 않고 처음 결과 + `duplicated: true`
+- 🔴 **발송처 접수 뒤의 저장 실패는 5xx 가 아니다**(알림톡 2026-08-20 장애와 같은 이유) — 로그만 남기고 성공을 돌려준다
+- **본문 보관**: 제목·본문을 `mail_messages` 에 남긴다(발송처가 조회를 안 줘도 «보낸 그대로»를 돌려주기 위해).
+  첨부는 이름·크기만. `storeContent: false` 면 본문을 안 남긴다. 로그인 인증코드는 `MailService` 를 거치지 않고
+  발송처로 바로 보내 아예 기록하지 않는다. ⚠️ 보관 기한·파기는 아직 없다
+- **상태 갱신**: 발송처 웹훅 `POST /webhooks/mail`(서명 검증, `API_RESEND_WEBHOOK_SECRET`) → `mail_messages.status` 갱신 →
+  보낸 서비스의 콜백으로 `mail.<상태>` 전달(`ServiceWebhookService.dispatchEvent`, 결제 콜백과 같은 `X-PDS-Signature`).
+  늦게 온 «접수»는 «도착»을 되돌리지 않는다. 웹훅을 못 받은 건은 `GET` 때 발송처에 물어 채운다(30초에 한 번)
+- **콜백 필터**: 메일 이벤트는 `events` 에 **적어 둔 것만** 받는다. 결제 콜백의 «빈 배열 = 전부»는 `payment.*` 에만 해당한다 —
+  기존 결제 콜백에 모르는 이벤트가 흘러들지 않게 한 것이다
+- **통합 전 메일**: 서비스들이 옛 발송처 id 를 기록에 갖고 있다. `GET /mail/messages/:id` 는 우리 표에 없으면
+  발송처에서 찾아 같은 모양(`legacy: true`)으로 돌려준다. ⚠️ 이 경로는 소유자 검사를 할 수 없다
+  (id 를 아는 `mail` 권한 키면 읽는다). 발송처를 바꾸면 이 경로는 더 못 쓴다
+- 🔴 **본문 크기**: 첨부를 JSON(base64)에 싣으므로 `/mail/send` 만 한도를 40MB 로 올린다(`mail/mail-body-parser.ts`).
+  `json()` 을 그대로 `app.use` 하면 Nest 가 «이미 JSON 파서가 있다»고 보고 **기본 파서를 안 붙여 다른 모든 경로의
+  본문이 비어 온다** — 이름이 다른 함수로 감싼 이유다
+- `MailProviderModule` 을 `MailModule` 과 따로 둔 이유: `AuthModule` → `MailModule` → `UserModule` → `AuthModule` 고리를 피한다
+- 발송처 교체 절차: ① `MailProvider` 구현체 작성 ② `mail-provider.module.ts` 의 `useClass` 교체 ③ 새 발송처 대시보드에
+  `https://platform.bbforest.net/api/webhooks/mail` 등록 ④ `verify-mail.mjs` 의 발송처 가짜 응답을 새 형식으로
+- 검증: `node scripts/verify-mail.mjs`(격리 Docker PostgreSQL·실제 마이그레이션·발송처와 서비스 콜백 대체)
 
 ## 컨벤션·함정
 
