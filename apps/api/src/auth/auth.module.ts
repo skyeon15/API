@@ -8,6 +8,7 @@ import { EmailAuthService } from './email-auth.service.js';
 import { SsoAdminController } from './sso-admin.controller.js';
 import { SsoMembersController } from './sso-members.controller.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
+import { MailProviderModule } from '../mail/mail-provider.module.js';
 import { User } from '../users/entities/user.entity.js';
 import { ApiKey } from '../admin/entities/api-key.entity.js';
 import { RefreshToken } from './entities/refresh-token.entity.js';
@@ -33,6 +34,7 @@ import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
         signOptions: { expiresIn: '15m' },
       }),
     }),
+    MailProviderModule,
   ],
   providers: [AuthService, EmailAuthService, JwtAuthGuard],
   controllers: [AuthController, EmailAuthController, SsoAdminController, SsoMembersController],

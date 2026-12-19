@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { User, UserStatus } from '../users/entities/user.entity.js';
 import { UserSocialAccount } from './entities/user-social-account.entity.js';
 import { RefreshToken } from './entities/refresh-token.entity.js';
+import { MAIL_PROVIDER, type MailProvider } from '../mail/providers/mail-provider.js';
 import {
   CANCEL_EMAIL_CODE,
   CONSUME_EMAIL_CODE,
@@ -32,12 +33,17 @@ export class EmailAuthService {
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
+    @Inject(MAIL_PROVIDER) private readonly mail: MailProvider,
   ) {}
+
+  private from() {
+    return (process.env.API_MAIL_FROM || process.env.API_RESEND_FROM || '').trim();
+  }
 
   isConfigured() {
     return Boolean(
-      (process.env.API_RESEND_API_KEY || process.env.RESEND_API_KEY)?.trim() &&
-      process.env.API_RESEND_FROM?.trim() &&
+      this.mail.isConfigured() &&
+      this.from() &&
       this.secret().length >= 32,
     );
   }
@@ -122,22 +128,12 @@ export class EmailAuthService {
       }
       const intent = purpose === 'link' ? '로그인 이메일 연결' : '로그인';
       const text = `파란대나무숲 ${intent} 인증코드: ${code}\n\n5분 안에 요청한 화면에 입력해주세요.\n본인이 요청하지 않았다면 이 메일을 무시해주세요. 인증코드를 다른 사람에게 알려주지 마세요.`;
-      // Native fetch avoids the app's axios interceptor, which logs request bodies.
-      const response = await fetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${(process.env.API_RESEND_API_KEY || process.env.RESEND_API_KEY)!.trim()}`,
-          'Content-Type': 'application/json',
-          'Idempotency-Key': `email-login/${challengeId}`,
-        },
-        body: JSON.stringify({
-          from: process.env.API_RESEND_FROM!.trim(),
-          to: [email], subject: `[파란대나무숲] ${intent} 인증코드`, text,
-        }),
-        signal: AbortSignal.timeout(10_000),
+      // Sent straight through the provider, not MailService: a login code must not be stored.
+      const sent = await this.mail.send({
+        from: this.from(), to: [email], subject: `[파란대나무숲] ${intent} 인증코드`, text,
+        idempotencyKey: `email-login/${challengeId}`,
       });
-      if (!response.ok) throw new Error('Email delivery rejected');
-      await response.body?.cancel();
+      if (!sent.ok) throw new Error('Email delivery rejected');
       const ready = await this.evaluate(READY_EMAIL_CODE, [challengeKey, activeKey], [challengeId]);
       if (ready !== 1) throw new Error('Challenge expired');
     } catch {

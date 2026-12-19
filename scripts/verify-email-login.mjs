@@ -54,6 +54,7 @@ try {
   const { AuthService } = await compiled('auth/auth.service.js');
   const { AuthController } = await compiled('auth/auth.controller.js');
   const { EmailAuthService } = await compiled('auth/email-auth.service.js');
+  const { ResendMailProvider } = await compiled('mail/providers/resend.provider.js');
   const { EmailAuthController } = await compiled('auth/email-auth.controller.js');
   const { AddEmailLogin1792800000000 } = await compiled('migrations/1792800000000-AddEmailLogin.js');
 
@@ -96,7 +97,7 @@ try {
   const socialAccounts = database.getRepository(UserSocialAccount);
   const jwt = new JwtService({ secret: process.env.API_JWT_SECRET });
   const auth = new AuthService(users, refreshTokens, socialAccounts, {}, {}, {}, jwt, redis);
-  const emailAuth = new EmailAuthService(users, redis);
+  const emailAuth = new EmailAuthService(users, redis, new ResendMailProvider());
   const module = await Test.createTestingModule({
     imports: [JwtModule.register({ secret: process.env.API_JWT_SECRET })],
     controllers: [AuthController, EmailAuthController],
@@ -310,7 +311,7 @@ try {
   await send(client(), 'disabled@example.test', 'login', 503);
   process.env.API_RESEND_API_KEY = savedKey;
   const offlineRedis = redis.duplicate({ lazyConnect: true });
-  const offlineAuth = new EmailAuthService(users, offlineRedis);
+  const offlineAuth = new EmailAuthService(users, offlineRedis, new ResendMailProvider());
   await assert.rejects(() => offlineAuth.requestCode('offline@example.test', '127.0.0.1', 'login'),
     error => error.getStatus() === 503);
   offlineRedis.disconnect();
