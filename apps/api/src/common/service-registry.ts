@@ -5,6 +5,7 @@ export const SERVICE_REGISTRY = [
   { value: 'lostark', label: '게임' },
   { value: 'wrua', label: '일정관리' },
   { value: 'alimtalk', label: '알림톡' },
+  { value: 'mail', label: '메일' },
   { value: 'payment', label: '결제' },
 ] as const;
 

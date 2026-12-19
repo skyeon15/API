@@ -13,6 +13,7 @@ config({ path: path.join(process.cwd(), '../../.env') });
 import { NestFactory } from '@nestjs/core';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
+import { mailBodyParser } from './mail/mail-body-parser.js';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module.js';
 import { SERVICE_REGISTRY } from './common/service-registry.js';
@@ -81,6 +82,8 @@ async function bootstrap() {
   app.useLogger(app.get(Logger));
 
   app.use(cookieParser());
+
+  app.use('/mail/send', mailBodyParser);
 
   app.enableCors({
     origin: (origin, callback) => {

@@ -20,6 +20,7 @@ import { AuditLog } from './audit/entities/audit-log.entity.js';
 import { AlimtalkChannel } from './alimtalk/entities/channel.entity.js';
 import { AlimtalkTemplate } from './alimtalk/entities/template.entity.js';
 import { AlimtalkMessage } from './alimtalk/entities/message.entity.js';
+import { MailMessage } from './mail/entities/mail-message.entity.js';
 import 'dotenv/config';
 
 export const AppDataSource = new DataSource({
@@ -51,6 +52,7 @@ export const AppDataSource = new DataSource({
     AlimtalkChannel,
     AlimtalkTemplate,
     AlimtalkMessage,
+    MailMessage,
     WithdrawnUserArchive,
   ],
   migrations: ['src/migrations/*.ts'],

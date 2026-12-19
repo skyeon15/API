@@ -16,6 +16,7 @@ import { RedisModule } from './common/redis/redis.module.js';
 import { NeisModule } from './neis/neis.module.js';
 import { InfoModule } from './info/info.module.js';
 import { AlimtalkModule } from './alimtalk/alimtalk.module.js';
+import { MailModule } from './mail/mail.module.js';
 import { UserModule } from './users/user.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
@@ -42,6 +43,7 @@ import { AuditLog } from './audit/entities/audit-log.entity.js';
 import { AlimtalkChannel } from './alimtalk/entities/channel.entity.js';
 import { AlimtalkTemplate } from './alimtalk/entities/template.entity.js';
 import { AlimtalkMessage } from './alimtalk/entities/message.entity.js';
+import { MailMessage } from './mail/entities/mail-message.entity.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -145,6 +147,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
             AlimtalkChannel,
             AlimtalkTemplate,
             AlimtalkMessage,
+            MailMessage,
             WithdrawnUserArchive,
           ],
           synchronize: false,
@@ -167,6 +170,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
     NeisModule,
     InfoModule,
     AlimtalkModule,
+    MailModule,
     AuthModule,
     HealthModule,
     ServeStaticModule.forRoot({
