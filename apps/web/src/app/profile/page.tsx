@@ -516,6 +516,9 @@ export default function ProfilePage() {
                 <span className="text-[10px] font-mono">{user.id}</span>
               </div>
               <Separator className="my-2" />
+              <Link href="/profile/consents" className="block text-center text-xs text-muted-foreground hover:text-foreground">
+                약관 동의 내역 · 마케팅 수신 설정
+              </Link>
               <Link href="/profile/withdraw" className="block text-center text-xs text-muted-foreground hover:text-destructive">
                 회원 탈퇴
               </Link>

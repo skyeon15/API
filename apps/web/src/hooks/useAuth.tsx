@@ -6,7 +6,7 @@ import { CONFIG } from '@/lib/constants';
 import { isProfileComplete } from '@/lib/profile';
 
 // 가입 완료(필수정보 입력) 전이라도 접근을 허용하는 경로
-const PROFILE_GATE_ALLOWLIST = ['/register', '/login', '/terms', '/privacy'];
+const PROFILE_GATE_ALLOWLIST = ['/register', '/login', '/terms', '/privacy', '/legal', '/consent'];
 
 interface User {
   id: string;
