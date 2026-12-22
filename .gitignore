@@ -32,6 +32,8 @@ Desktop.ini
 !LICENSE.md
 !CLAUDE.md
 !LICENSE
+# 약관·방침 원본은 배포물이다 (apps/api/legal, LegalDocumentsService 가 읽는다)
+!apps/api/legal/**/*.md
 
 .env*
 !.env.example

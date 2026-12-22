@@ -4,4 +4,6 @@ node_modules
 **/dist
 **/.git
 *.md
+# 약관·방침 원본은 이미지에 들어가야 한다
+!apps/api/legal/**/*.md
 .env*
