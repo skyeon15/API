@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ForbiddenException,
   UnauthorizedException,
   Inject,
 } from '@nestjs/common';
@@ -388,6 +389,35 @@ export class AuthService {
     return user;
   }
 
+  /**
+   * 연동 서비스가 앱에서 받은 소셜 토큰으로 회원을 찾거나 만든다(토큰 교환 로그인).
+   *
+   * 앱-앱 로그인(카카오톡·네이버 앱 전환, 구글 계정 선택, 애플 시트)은 네이티브 SDK 가 앱 안에서
+   * 끝내므로 `/auth/authorize` 리다이렉트를 탈 수 없다. 서비스 서버가 그 토큰을 넘기면
+   * 플랫폼이 제공자에 확인한 프로필(`profile`)로 같은 회원 규칙(`findOrCreateSocialUser`)을 적용한다.
+   *
+   * 🔴 동의 화면을 띄울 자리가 없다 — 동의를 생략하도록 등록된(autoGrant) 내부 서비스만 쓸 수 있다.
+   */
+  async loginWithSocialProfile(
+    client: OauthClient,
+    provider: SocialProvider,
+    profile: { providerUserId: string } & Record<string, any>,
+  ) {
+    if (!client.autoGrant) {
+      throw new ForbiddenException(
+        '동의 화면을 생략하도록 등록된 서비스만 사용할 수 있습니다.',
+      );
+    }
+    const user = await this.findOrCreateSocialUser(
+      provider,
+      profile.providerUserId,
+      profile,
+    );
+    const scope = client.allowedScopes.join(' ');
+    await this.updateGrant(user.id, client.clientId, scope);
+    return { sub: user.id, ...this.buildScopedClaims(user, scope) };
+  }
+
   // --- Profile & Grant Management ---
 
   async updateProfile(userId: string, data: Partial<User>) {
@@ -476,8 +506,13 @@ export class AuthService {
       { headers: { 'Content-Type': 'application/x-www-form-urlencoded' } },
     );
 
+    return this.getKakaoProfileByToken(tokenRes.data.access_token);
+  }
+
+  /** 카카오 액세스 토큰으로 프로필을 읽는다. 인가 코드 로그인과 토큰 교환 로그인이 함께 쓴다. */
+  async getKakaoProfileByToken(accessToken: string) {
     const userRes = await axios.get('https://kapi.kakao.com/v2/user/me', {
-      headers: { Authorization: `Bearer ${tokenRes.data.access_token}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
     });
 
     const { id, kakao_account: account } = userRes.data;
@@ -530,8 +565,13 @@ export class AuthService {
       }),
     );
 
+    return this.getNaverProfileByToken(tokenRes.data.access_token);
+  }
+
+  /** 네이버 액세스 토큰으로 프로필을 읽는다. */
+  async getNaverProfileByToken(accessToken: string) {
     const userRes = await axios.get('https://openapi.naver.com/v1/nid/me', {
-      headers: { Authorization: `Bearer ${tokenRes.data.access_token}` },
+      headers: { Authorization: `Bearer ${accessToken}` },
     });
 
     const {
@@ -580,10 +620,15 @@ export class AuthService {
       }),
     );
 
+    return this.getGoogleProfileByToken(tokenRes.data.access_token);
+  }
+
+  /** 구글 액세스 토큰으로 프로필을 읽는다. */
+  async getGoogleProfileByToken(accessToken: string) {
     const userRes = await axios.get(
       'https://www.googleapis.com/oauth2/v3/userinfo',
       {
-        headers: { Authorization: `Bearer ${tokenRes.data.access_token}` },
+        headers: { Authorization: `Bearer ${accessToken}` },
       },
     );
 

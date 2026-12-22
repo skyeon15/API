@@ -7,6 +7,8 @@ import { EmailAuthController } from './email-auth.controller.js';
 import { EmailAuthService } from './email-auth.service.js';
 import { SsoAdminController } from './sso-admin.controller.js';
 import { SsoMembersController } from './sso-members.controller.js';
+import { SsoSocialLoginController } from './sso-social-login.controller.js';
+import { SocialTokenService } from './social-token.service.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { MailProviderModule } from '../mail/mail-provider.module.js';
 import { User } from '../users/entities/user.entity.js';
@@ -36,8 +38,14 @@ import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
     }),
     MailProviderModule,
   ],
-  providers: [AuthService, EmailAuthService, JwtAuthGuard],
-  controllers: [AuthController, EmailAuthController, SsoAdminController, SsoMembersController],
+  providers: [AuthService, EmailAuthService, SocialTokenService, JwtAuthGuard],
+  controllers: [
+    AuthController,
+    EmailAuthController,
+    SsoAdminController,
+    SsoMembersController,
+    SsoSocialLoginController,
+  ],
   exports: [AuthService, JwtModule, JwtAuthGuard],
 })
 export class AuthModule {}
