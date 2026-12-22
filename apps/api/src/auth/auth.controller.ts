@@ -43,6 +43,12 @@ import { resolveApiBaseUrl } from '../common/utils/request-url.util.js';
 import { COOKIE_OPTIONS, setSessionCookies } from './session-cookie.util.js';
 
 
+// 내 정보 화면에서 추가로 이을 수 있는 수단(웹 인증 흐름이 있는 것).
+// 애플은 웹 인증 설정이 없어 앱 로그인으로만 생긴다.
+const LINKABLE_PROVIDERS = [SocialProvider.KAKAO, SocialProvider.NAVER, SocialProvider.GOOGLE];
+const SOCIAL_LINK_COOKIE = 'social_link';
+const SOCIAL_LINK_TYPE = 'social-link';
+
 // SSO(OAuth2) 엔드포인트 4개만 문서에 노출한다.
 // 플랫폼 자체 로그인(소셜/전화 인증·세션 관리)은 @ApiExcludeEndpoint로 제외.
 @ApiTags('통합 로그인(SSO)')
@@ -256,6 +262,70 @@ export class AuthController {
     return this.authService.getSocialAccounts(userId);
   }
 
+  /**
+   * 소셜 계정 추가 연결을 시작한다. 이 브라우저에 5분짜리 표식 쿠키를 심고, 웹이 이어서
+   * 평소 소셜 로그인 주소로 이동하면 콜백이 표식을 보고 로그인 대신 연결로 처리한다.
+   * 표식에는 `sub` 가 없어 세션 토큰으로 쓰일 수 없다.
+   */
+  @ApiExcludeEndpoint()
+  @Post('social/link/:provider')
+  startSocialLink(
+    @Req() req: any,
+    @Param('provider') provider: string,
+    @Res({ passthrough: true }) res: any,
+  ) {
+    const userId = this.sessionUserId(req);
+    if (!LINKABLE_PROVIDERS.includes(provider as SocialProvider)) {
+      throw new BadRequestException('연결할 수 없는 로그인 수단입니다.');
+    }
+    const marker = this.jwtService.sign(
+      { typ: SOCIAL_LINK_TYPE, uid: userId, provider },
+      { expiresIn: '5m' },
+    );
+    res.cookie(SOCIAL_LINK_COOKIE, marker, { ...COOKIE_OPTIONS, maxAge: 5 * 60 * 1000 });
+    return { provider };
+  }
+
+  /**
+   * 콜백이 연결 요청인지 확인하고, 맞으면 연결한 뒤 내 정보 화면으로 돌려보낸다.
+   * 연결 요청이 아니면 false — 호출부가 평소 로그인을 이어간다.
+   */
+  private async handleSocialLink(
+    req: any,
+    res: any,
+    provider: SocialProvider,
+    profile: { providerUserId: string } & Record<string, any>,
+  ): Promise<boolean> {
+    const marker = req.cookies?.[SOCIAL_LINK_COOKIE];
+    if (!marker) return false;
+    res.clearCookie(SOCIAL_LINK_COOKIE, COOKIE_OPTIONS);
+
+    let payload: any;
+    try {
+      payload = this.jwtService.verify(marker);
+    } catch {
+      return false;
+    }
+    if (payload?.typ !== SOCIAL_LINK_TYPE || payload.provider !== provider || !payload.uid) {
+      return false;
+    }
+    // 그 사이 다른 회원으로 바뀐 브라우저면 연결하지 않는다.
+    const sessionUserId = this.optionalSessionUserId(req);
+    if (sessionUserId && sessionUserId !== payload.uid) return false;
+
+    const target = new URL(`${CONFIG.WEB_URL}/profile`);
+    try {
+      await this.authService.linkSocialAccount(payload.uid, provider, profile);
+      target.searchParams.set('social_linked', provider);
+    } catch (error: any) {
+      const status = typeof error?.getStatus === 'function' ? error.getStatus() : 500;
+      if (status >= 500) throw error;
+      target.searchParams.set('social_error', error.message);
+    }
+    res.redirect(target.toString());
+    return true;
+  }
+
   @ApiExcludeEndpoint()
   @Delete('social/:provider')
   async unlinkSocial(@Req() req: any, @Param('provider') provider: any) {
@@ -319,6 +389,7 @@ export class AuthController {
     const finalRedirect = state;
 
     const profile = await this.authService.getKakaoProfile(code, callbackUrl);
+    if (await this.handleSocialLink(req, res, SocialProvider.KAKAO, profile)) return;
     const user = await this.authService.findOrCreateSocialUser(
       SocialProvider.KAKAO,
       profile.providerUserId,
@@ -377,6 +448,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: any,
   ) {
     const profile = await this.authService.getNaverProfile(code, state);
+    if (await this.handleSocialLink(req, res, SocialProvider.NAVER, profile)) return;
     const user = await this.authService.findOrCreateSocialUser(
       SocialProvider.NAVER,
       profile.providerUserId,
@@ -432,6 +504,7 @@ export class AuthController {
     const callbackUrl = `${resolveApiBaseUrl(req)}/auth/google/callback`;
 
     const profile = await this.authService.getGoogleProfile(code, callbackUrl);
+    if (await this.handleSocialLink(req, res, SocialProvider.GOOGLE, profile)) return;
     const user = await this.authService.findOrCreateSocialUser(
       SocialProvider.GOOGLE,
       profile.providerUserId,
@@ -477,6 +550,7 @@ export class AuthController {
 
     res.clearCookie('access_token', COOKIE_OPTIONS);
     res.clearCookie('refresh_token', COOKIE_OPTIONS);
+    res.clearCookie(SOCIAL_LINK_COOKIE, COOKIE_OPTIONS);
 
     return { message: '로그아웃되었습니다.' };
   }

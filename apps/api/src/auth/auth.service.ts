@@ -2,6 +2,8 @@ import {
   Injectable,
   BadRequestException,
   ForbiddenException,
+  ConflictException,
+  NotFoundException,
   UnauthorizedException,
   Inject,
 } from '@nestjs/common';
@@ -475,6 +477,71 @@ export class AuthService {
       }
       await manager.delete(UserSocialAccount, { userId, provider });
     });
+  }
+
+  /**
+   * 서비스가 다른 회원의 로그인 수단을 건드리지 못하게, 그 서비스에 동의가 살아 있는 회원인지 본다.
+   * 동의 화면 없이 회원을 다루는 경로라 동의 생략(autoGrant) 서비스만 쓸 수 있다.
+   */
+  async assertClientMember(client: OauthClient, userId: string) {
+    if (!client.autoGrant) {
+      throw new ForbiddenException('동의 화면을 생략하도록 등록된 서비스만 사용할 수 있습니다.');
+    }
+    const grant = await this.oauthGrantRepo.findOne({
+      where: { userId, clientId: client.clientId, status: GrantStatus.ACTIVE },
+    });
+    if (!grant) throw new NotFoundException('회원을 찾을 수 없습니다.');
+  }
+
+  /**
+   * 로그인한 회원에게 소셜 계정을 추가로 잇는다(내 정보 화면의 "연결").
+   *
+   * 소셜 계정은 로그인할 때 자동으로 기존 회원에 붙지 않는다 — 본인이 로그인한 상태에서
+   * 직접 인증을 거친 것만 잇는다. 이미 다른 회원의 로그인 수단이면 거절한다(옮기지 않는다).
+   */
+  async linkSocialAccount(
+    userId: string,
+    provider: SocialProvider,
+    profile: { providerUserId: string } & Record<string, any>,
+  ) {
+    try {
+      await this.userRepo.manager.transaction(async (manager) => {
+        const user = await manager.findOne(User, {
+          where: { id: userId }, lock: { mode: 'pessimistic_write' },
+        });
+        if (!user) throw new UnauthorizedException();
+        this.assertActive(user);
+
+        const owner = await manager.findOne(UserSocialAccount, {
+          where: { provider, providerUserId: profile.providerUserId },
+        });
+        if (owner && owner.userId !== userId) {
+          throw new ConflictException('이미 다른 회원에 연결된 계정입니다.');
+        }
+        if (owner) return;
+
+        if (await manager.findOne(UserSocialAccount, { where: { userId, provider } })) {
+          throw new ConflictException(
+            '같은 종류의 계정이 이미 연결되어 있습니다. 해제한 뒤 다시 연결해주세요.',
+          );
+        }
+        await manager.save(
+          manager.create(UserSocialAccount, {
+            userId,
+            provider,
+            providerUserId: profile.providerUserId,
+            rawProfile: profile.raw || profile,
+            syncedAt: new Date(),
+          }),
+        );
+      });
+    } catch (error: any) {
+      // 같은 소셜 계정을 두 회원이 동시에 이으려 하면 유니크 제약이 막는다.
+      if (error?.code === '23505') {
+        throw new ConflictException('이미 다른 회원에 연결된 계정입니다.');
+      }
+      throw error;
+    }
   }
 
   async getGrants(userId: string) {
