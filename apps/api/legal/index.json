@@ -1,0 +1,54 @@
+{
+  "services": [
+    {
+      "id": "platform",
+      "name": "파란대나무숲 플랫폼",
+      "operator": "파란대나무숲(주)",
+      "url": "https://platform.bbforest.net",
+      "documents": [
+        { "id": "terms", "title": "이용약관", "kind": "agree" },
+        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
+      ]
+    },
+    {
+      "id": "bbforest-shop",
+      "name": "파란대나무숲 자사몰",
+      "operator": "파란대나무숲(주)",
+      "url": "https://bbforest.net",
+      "marketing": { "label": "혜택·이벤트 정보 수신 동의 (문자·알림톡·이메일)" },
+      "documents": [
+        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
+      ]
+    },
+    {
+      "id": "hapbbi",
+      "name": "햅삐플랜",
+      "operator": "파란대나무숲(주)",
+      "url": "https://hapbbi.com",
+      "consentAt": "service",
+      "documents": [
+        { "id": "terms", "title": "이용약관", "kind": "agree" },
+        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
+      ]
+    },
+    {
+      "id": "park050",
+      "name": "주차안심 050",
+      "operator": "파란대나무숲(주)",
+      "url": "https://050.riri.li",
+      "marketing": { "label": "혜택·이벤트 정보 수신 동의 (문자·알림톡)" },
+      "documents": [
+        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
+      ]
+    },
+    {
+      "id": "eke-bot",
+      "name": "에케봇(EkeBot)",
+      "operator": "파란대나무숲(주)",
+      "consentAt": "service",
+      "documents": [
+        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
+      ]
+    }
+  ]
+}

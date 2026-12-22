@@ -56,6 +56,8 @@ COPY --from=builder --chown=app:nodejs /app/apps/api/dist ./apps/api/dist
 COPY --from=builder --chown=app:nodejs /app/apps/api/package.json ./apps/api/package.json
 # ServeStaticModule이 process.cwd()/public = /app/public 을 바라봄
 COPY --from=builder --chown=app:nodejs /app/apps/api/public ./public
+# 약관·방침 원본. LegalDocumentsService 가 process.cwd()/legal = /app/legal 을 읽는다
+COPY --from=builder --chown=app:nodejs /app/apps/api/legal ./legal
 
 # Web 산출물 (next start 로 구동 → .next + public + package.json 필요)
 COPY --from=builder --chown=app:nodejs /app/apps/web/package.json ./apps/web/package.json
