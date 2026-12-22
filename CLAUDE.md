@@ -4,7 +4,7 @@
 
 ## 구조
 
-- `apps/api` — NestJS (**ESM**), 포트 10151. 주요 모듈: `users`(프로필·결제), `auth`, `admin`(API 키), `alimtalk`, `mail`, `audit`, `common`(가드·유틸), `migrations`
+- `apps/api` — NestJS (**ESM**), 포트 10151. 주요 모듈: `users`(프로필·결제), `auth`, `legal`(약관·동의 기록), `admin`(API 키), `alimtalk`, `mail`, `audit`, `common`(가드·유틸), `migrations`
 - `apps/web` — Next.js 15, 포트 10150. `/api/*`를 API(10151)로 리버스프록시(`next.config.ts` rewrites). 브라우저는 항상 상대경로 `/api/*` 호출
 - 운영: **단일 이미지**(api+web 동시 구동, `Dockerfile`+`docker-entrypoint.sh`) → `./build.sh`로 GHCR push → Coolify 배포. 공개 도메인 `https://platform.bbforest.net` (Cloudflare → Caddy → web 10150 → rewrite → api 10151)
 - env는 **Doppler**(`api-platform` 프로젝트, prd/stg/dev). 컨테이너는 `doppler run`으로 부팅 시 주입. 컨벤션: API용 `API_` 접두사, web 클라이언트용 `NEXT_PUBLIC_`
@@ -85,7 +85,7 @@
   - 닉네임은 비워 두면 **서버가 이름으로 채운다**(`updateProfile`) — 여기서 안 채우면 게이트를 못 벗어난다
   - 성별은 `M`/`F`/`U`(선택안함). 카카오가 성별 미동의면 `U` 로 채워져 그대로 통과한다
 - **선택**: 주소(+우편번호·도시·주) · 상세주소 · 회사
-- `/privacy` 제2조의 수집 항목을 이 목록과 맞춰 두었다. **필수 항목을 바꾸면 방침 문서도 같은 작업에서 고칠 것**
+- `/privacy` 제2조의 수집 항목을 이 목록과 맞춰 두었다. **필수 항목을 바꾸면 방침 문서(`apps/api/legal/platform/privacy/`, 새 시행일 파일)도 같은 작업에서 고칠 것**
 - `GET /auth/me` 는 엔티티가 아니라 `getMyProfile()` 화이트리스트를 내려준다 — `ci`·`stripeCustomerId`·`metadata` 제외
 
 ### 주소 — 국내는 다음 우편번호, 해외는 Stripe Address Element
@@ -239,6 +239,44 @@ Customer 에 남의 카드가 섞이는 것»이다. 그래도 남의 서비스�
 등록하는 것들뿐이라 당장의 구멍은 아니지만, 이 문을 진짜로 잠그려면 authorize 에서
 allowedScopes 를 검사해야 한다. 🔴 지금 켜면 **allowedScopes 가 기본값(openid,profile)인 기존
 클라이언트의 로그인이 깨진다** — DB 를 먼저 채우고 켤 것.
+
+## 약관·방침 허브와 동의 기록 — `legal` 모듈 (2026-12-22)
+
+여러 서비스에 흩어져 있던 이용약관·개인정보처리방침의 **원본을 플랫폼 한 곳**에 둔다.
+서비스는 본문을 복사해 두지 않고 여기서 받아 그리고, 동의 기록도 플랫폼이 갖는다.
+
+- **원본**: `apps/api/legal/index.json`(서비스·문서 목록) + `legal/<서비스>/<문서>/<시행일>.md`.
+  **파일 이름이 판 번호다.** 서비스 id 는 `platform` 을 빼면 **OAuth `clientId` 와 같다**(`bbforest-shop`·`hapbbi`·`park050`).
+  `<시행일>.<언어>.md` 는 번역본(참고용, 판·동의 기록은 한국어 원본 기준). 제목과 시행일은 화면이 그리므로 본문에 넣지 않는다
+  - 🔴 **개정은 덮어쓰지 않고 새 시행일 파일을 추가한다.** 동의 기록이 판 번호로 본문을 가리킨다.
+    시행일이 미래면 예고판으로 함께 공개되고 그날(KST)부터 현행이 된다 — 사전 공지가 이것으로 끝난다
+  - 🔴 운영 이미지는 `Dockerfile` 이 `/app/legal` 로 복사한다(`process.cwd()/legal`, `public` 과 같은 규칙).
+    문서가 목록에 있는데 본문이 없으면 **부팅에서 멈춘다**
+  - 수집 항목·위탁 업체가 바뀌면 그 서비스 저장소가 아니라 **여기 문서를 고친다**
+- **조회(공개)**: `GET /legal/documents`, `GET /legal/documents/:service/:document?version=&locale=`(마크다운).
+  웹은 `/legal`(허브) · `/legal/<서비스>/<문서>` · 기존 `/terms`·`/privacy`(주소 유지, 같은 본문).
+  웹 서버 컴포넌트가 `API_PROXY_TARGET` 으로 받으므로 **`force-dynamic`** 이다(이미지 빌드 때는 API 가 없다)
+- **동의 기록** `legal_consents`(회원·서비스·문서·판·시각·IP·UA, 같은 판은 처음 기록 유지).
+  🔴 **실제로 화면을 보고 누른 사건만 적는다** — 세션 쿠키로만 받고(`POST /legal/consents`), SSO 토큰·API 키로는 못 적는다.
+  `kind`: `agree`(약관, 동의 대상) / `notice`(개인정보처리방침, 고지 대상). 받는 자리는 둘이다:
+  가입 완료(`/register`, `method: signup`, 플랫폼 문서)와 **동의 관문**(`method: sso_connect`)
+- **동의 관문**: `GET /auth/authorize` 가 코드를 내주기 전에 `pendingForService(userId, clientId)` 를 본다.
+  플랫폼 문서 + 그 서비스 문서 중 기록이 없는 것이 있으면 웹 `/consent` 로 보내고, 화면이 적은 뒤 authorize 로 되돌아온다.
+  **서비스에 처음 연결할 때 한 번**이고 그 뒤 로그인에는 뜨지 않는다. `autoGrant` 와 무관하다(그건 정보 제공 범위 동의다)
+  - 개정해도 다시 묻지 않는다. **불리한 개정일 때만** `index.json` 문서에 `requiredSince: "<그 시행일>"` 을 올린다 —
+    그 판 이후에 동의한 기록이 없는 회원에게 화면이 다시 뜬다
+  - `consentAt: "service"` 인 서비스(햅삐플랜 — 자체 가입 화면에서 동의·마케팅 동의를 받는다, 에케봇)는 문서만 공개하고 묻지 않는다.
+    `index.json` 에 없는 서비스도 묻지 않는다(플랫폼 문서는 누구에게나 받는다)
+  - ⚠️ 배포 직후 **기존 회원 전원이 다음 SSO 로그인에서 한 번** 이 화면을 본다(그전에는 «간주» 고지뿐이라 기록이 없다)
+  - ⚠️ 앱-앱 로그인(`POST /sso/social-login`)은 화면을 띄울 자리가 없어 **관문을 타지 않는다** — 그 서비스 앱이 자기 화면에서 고지한다
+- **마케팅 수신 동의(선택)** `marketing_consents`: 서비스별, **덮어쓰지 않고 쌓는 이력**(최근 줄이 현재 상태).
+  `index.json` 의 `marketing.label` 이 있는 서비스만 동의 화면에 체크박스 한 줄(기본 해제, 설명 문단 없음 — 발송 수단까지 이 한 줄에 적는다)이 뜨고, 한 번 답하면(거절 포함) 다시 묻지 않는다.
+  철회는 웹 `/profile/consents`(`POST /legal/marketing`). 서비스는 `GET /auth/userinfo` 의 `marketingAgreed`(true/false/null) 또는
+  서버 인증으로 `GET /sso/marketing-consents`(동의한 ACTIVE 회원 전부) · `GET /sso/members/:id/marketing-consent` 를 읽는다.
+  🔴 광고성 메시지는 **보내기 직전에** 여기서 확인한다 — 복사해 둔 값은 철회 뒤에도 남는다.
+  ⚠️ 2년 주기 수신 동의 재확인 안내는 아직 없다
+- `AuthModule` ↔ `LegalModule` 은 서로 가져가므로 **양쪽 다 `forwardRef`** 다(관문 ↔ 세션용 `JwtModule`)
+- 검증: `node scripts/verify-legal.mjs`(실제 문서 + 메모리 DB — 조회·번역본·관문·기록·마케팅 이력)
 
 ## 알림톡 발송 (중복 폭주 방지)
 
