@@ -30,6 +30,16 @@ import {
 
 const API_BASE = CONFIG.API_BASE;
 
+// 로그인 수단으로 등록할 수 있는 소셜 계정 전부. 연결하지 않은 것도 목록에 보인다.
+// 애플은 웹 인증 흐름이 없어 앱에서 애플로 로그인할 때만 생긴다.
+const SOCIAL_PROVIDERS: { id: string; label: string; linkable: boolean }[] = [
+  { id: 'kakao', label: '카카오', linkable: true },
+  { id: 'naver', label: '네이버', linkable: true },
+  { id: 'google', label: '구글', linkable: true },
+  { id: 'apple', label: '애플', linkable: false },
+];
+const socialLabel = (id: string) => SOCIAL_PROVIDERS.find(p => p.id === id)?.label ?? id;
+
 interface SocialAccount {
   provider: string;
   syncedAt: string;
@@ -77,6 +87,7 @@ export default function ProfilePage() {
 
   const [socialAccounts, setSocialAccounts] = useState<SocialAccount[]>([]);
   const [grants, setGrants] = useState<Grant[]>([]);
+  const [socialNotice, setSocialNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [profileError, setProfileError] = useState('');
   const [profileSuccess, setProfileSuccess] = useState(false);
@@ -165,8 +176,41 @@ export default function ProfilePage() {
     }
   };
 
+  // 연결을 마치고 돌아오면 결과가 쿼리로 온다. 한 번 보여 주고 주소에서 지운다.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const linked = params.get('social_linked');
+    const error = params.get('social_error');
+    if (!linked && !error) return;
+    setSocialNotice(
+      linked
+        ? { ok: true, text: `${socialLabel(linked)} 계정을 연결했습니다.` }
+        : { ok: false, text: error as string },
+    );
+    window.history.replaceState(null, '', window.location.pathname);
+  }, []);
+
+  const handleLinkSocial = async (provider: string) => {
+    setSocialNotice(null);
+    try {
+      // 서버가 이 브라우저에 연결 표식을 심은 뒤, 평소 소셜 로그인 주소로 이동한다.
+      const res = await apiFetch(`${API_BASE}/auth/social/link/${provider}`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.message || '연결을 시작하지 못했습니다.');
+      }
+      const back = `${window.location.origin}/profile`;
+      window.location.href = `${API_BASE}/auth/${provider}?redirect=${encodeURIComponent(back)}`;
+    } catch (err: any) {
+      setSocialNotice({ ok: false, text: err.message });
+    }
+  };
+
   const handleUnlinkSocial = async (provider: string) => {
-    if (!confirm(`${provider} 연동을 해제하시겠습니까?`)) return;
+    if (!confirm(`${socialLabel(provider)} 연결을 해제하시겠습니까?`)) return;
     try {
       const res = await apiFetch(`${API_BASE}/auth/social/${provider}`, {
         method: 'DELETE',
@@ -423,20 +467,35 @@ export default function ProfilePage() {
           <EmailLoginSettings loginEmail={user.loginEmail} contactEmail={user.email} onChanged={refresh} />
           <Card>
             <CardHeader>
-              <CardTitle>연동된 계정</CardTitle>
-              <CardDescription>로그인에 사용하는 계정들입니다.</CardDescription>
+              <CardTitle>소셜 로그인</CardTitle>
+              <CardDescription>연결한 계정으로 로그인할 수 있습니다.</CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              {Array.from(new Set(socialAccounts.map(account => account.provider))).map(provider => {
+              {socialNotice && (
+                <Alert variant={socialNotice.ok ? 'default' : 'destructive'}>
+                  <AlertDescription>{socialNotice.text}</AlertDescription>
+                </Alert>
+              )}
+              {SOCIAL_PROVIDERS.map(({ id, label, linkable }) => {
+                const linked = socialAccounts.some(account => account.provider === id);
                 return (
-                  <div key={provider} className="flex items-center justify-between">
+                  <div key={id} className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
-                      <div className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold bg-primary text-white">
-                        {provider[0].toUpperCase()}
+                      <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold ${linked ? 'bg-primary text-white' : 'bg-muted text-muted-foreground'}`}>
+                        {label[0]}
                       </div>
-                      <span className="text-sm capitalize font-medium">{provider}</span>
+                      <div>
+                        <p className="text-sm font-medium">{label}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {linked ? '연결됨' : linkable ? '연결 안 됨' : '앱에서 애플로 로그인하면 연결됩니다'}
+                        </p>
+                      </div>
                     </div>
-                    <Button variant="ghost" size="sm" className="text-xs text-destructive" onClick={() => handleUnlinkSocial(provider)}>해제</Button>
+                    {linked ? (
+                      <Button variant="ghost" size="sm" className="text-xs text-destructive" onClick={() => handleUnlinkSocial(id)}>해제</Button>
+                    ) : linkable ? (
+                      <Button variant="outline" size="sm" className="text-xs" onClick={() => handleLinkSocial(id)}>연결</Button>
+                    ) : null}
                   </div>
                 );
               })}
