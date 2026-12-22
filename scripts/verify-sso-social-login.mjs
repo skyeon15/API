@@ -88,7 +88,18 @@ try {
     { clientId: 'external', clientSecret: 'external-secret', autoGrant: false, allowedScopes: ['openid', 'profile'] },
   ];
   const matches = (row, where) => Object.entries(where).every(([key, value]) => row[key] === value);
+  const manager = {
+    findOne: async (entity, { where }) =>
+      (entity.name === 'User' ? users : accounts).find(row => matches(row, where)) ?? null,
+    find: async (_entity, { where }) => accounts.filter(row => matches(row, where)),
+    delete: async (_entity, where) => {
+      for (let i = accounts.length - 1; i >= 0; i--) if (matches(accounts[i], where)) accounts.splice(i, 1);
+    },
+    create: (_entity, data) => ({ ...data }),
+    save: async (data) => { accounts.push(data); return data; },
+  };
   const userRepo = {
+    manager: { transaction: (work) => work(manager) },
     findOneBy: async (where) => users.find(user =>
       (Array.isArray(where) ? where : [where]).some(condition => matches(user, condition)),
     ) ?? null,
@@ -110,6 +121,7 @@ try {
   };
   const grantRepo = {
     findOneBy: async (where) => grants.find(row => matches(row, where)) ?? null,
+    findOne: async ({ where }) => grants.find(row => matches(row, where)) ?? null,
     create: (data) => ({ ...data, save: async function save() { if (!grants.includes(this)) grants.push(this); } }),
   };
   const clientRepo = { findOneBy: async (where) => clients.find(row => matches(row, where)) ?? null };
@@ -249,7 +261,95 @@ try {
   users.push({ id: 'existing', status: 'ACTIVE', ci: 'shared-ci' });
   await rejected('ci conflict', kakao, 400);
 
-  console.log('SSO social login: service auth, per-provider audience checks, Apple token verification, member creation/reuse, consent record, provider failures and member rules passed.');
+  // --- Linking another account to a member the service has already signed in ---
+  const MEMBER = '11111111-1111-4111-8111-111111111111';
+  const OTHER = '22222222-2222-4222-8222-222222222222';
+  const link = (body, status, authorization = basic('internal', 'internal-secret')) => {
+    const req = http.post('/sso/social-login/link').send(body);
+    return (authorization ? req.set('Authorization', authorization) : req).expect(status);
+  };
+  const seedMembers = () => {
+    reset();
+    for (const id of [MEMBER, OTHER]) { const user = { id, status: 'ACTIVE', name: '기존 회원' }; user.save = async () => user; users.push(user); }
+    grants.push({ userId: MEMBER, clientId: 'internal', status: 'ACTIVE', grantedScopes: ['openid'], save: async () => {} });
+  };
+  const appleLink = () => ({ sub: MEMBER, provider: 'apple', idToken: appleToken({ email: 'hidden@privaterelay.example', email_verified: 'true' }) });
+
+  // Apple is attached to the existing member; no new member appears and nothing is overwritten.
+  seedMembers();
+  assert.deepEqual((await link(appleLink(), 200)).body, { sub: MEMBER, provider: 'apple' });
+  assert.deepEqual(accounts.map(a => [a.userId, a.provider, a.providerUserId]), [[MEMBER, 'apple', 'apple-user']]);
+  assert.equal(users.length, 2);
+  assert.equal(users[0].email, undefined, 'linking does not rewrite the member profile');
+  // The next Apple sign-in in the app now resolves to that member.
+  assert.equal((await login({ provider: 'apple', idToken: appleToken({}) }, 200)).body.sub, MEMBER);
+  // Repeating the link is a no-op.
+  await link(appleLink(), 200);
+  assert.equal(accounts.length, 1);
+
+  // Same audience checks as login.
+  seedMembers();
+  await link({ sub: MEMBER, provider: 'apple', idToken: appleToken({ aud: 'com.other.app' }) }, 401);
+  await link({ sub: MEMBER, provider: 'kakao', accessToken: 'kakao-token' }, 200);
+  provider.kakaoAppId = 9999;
+  await link({ sub: MEMBER, provider: 'kakao', accessToken: 'kakao-token' }, 401);
+
+  // An account owned by another member is refused and stays where it was.
+  seedMembers();
+  accounts.push({ userId: OTHER, provider: 'apple', providerUserId: 'apple-user' });
+  await link(appleLink(), 409);
+  assert.deepEqual(accounts.map(a => a.userId), [OTHER]);
+  // One account per provider.
+  seedMembers();
+  accounts.push({ userId: MEMBER, provider: 'apple', providerUserId: 'older-apple' });
+  await link(appleLink(), 409);
+  assert.equal(accounts.length, 1);
+
+  // A service can only touch its own members, and must be a consent-skipping service.
+  seedMembers();
+  const before = snapshot();
+  await link({ ...appleLink(), sub: OTHER }, 404);
+  grants.push({ userId: OTHER, clientId: 'internal', status: 'REVOKED' });
+  await link({ ...appleLink(), sub: OTHER }, 404);
+  grants.pop();
+  await link(appleLink(), 403, basic('external', 'external-secret'));
+  await link(appleLink(), 401, null);
+  await link(appleLink(), 401, basic('internal', 'wrong'));
+  await link({ ...appleLink(), sub: 'not-a-uuid' }, 400);
+  await link({ ...appleLink(), provider: 'phone' }, 400);
+  assert.equal(snapshot(), before, 'refused link requests change nothing');
+  // Inactive members cannot gain a login method.
+  seedMembers();
+  users[0].status = 'WITHDRAWN';
+  await link(appleLink(), 401);
+  assert.equal(accounts.length, 0);
+
+  // --- Unlinking from the service's own screen ---
+  const unlink = (body, status, authorization = basic('internal', 'internal-secret')) => {
+    const req = http.post('/sso/social-login/unlink').send(body);
+    return (authorization ? req.set('Authorization', authorization) : req).expect(status);
+  };
+  seedMembers();
+  accounts.push(
+    { userId: MEMBER, provider: 'kakao', providerUserId: '777' },
+    { userId: MEMBER, provider: 'apple', providerUserId: 'apple-user' },
+    { userId: OTHER, provider: 'apple', providerUserId: 'other-apple' },
+  );
+  assert.deepEqual((await unlink({ sub: MEMBER, provider: 'apple' }, 200)).body, { sub: MEMBER, provider: 'apple' });
+  assert.deepEqual(accounts.map(a => [a.userId, a.provider]), [[MEMBER, 'kakao'], [OTHER, 'apple']]);
+  // Not linked: nothing to do, still fine.
+  await unlink({ sub: MEMBER, provider: 'apple' }, 200);
+  // The last login method stays.
+  await unlink({ sub: MEMBER, provider: 'kakao' }, 400);
+  assert.equal(accounts.filter(a => a.userId === MEMBER).length, 1);
+  // Same boundaries as link.
+  await unlink({ sub: OTHER, provider: 'apple' }, 404);
+  await unlink({ sub: MEMBER, provider: 'kakao' }, 403, basic('external', 'external-secret'));
+  await unlink({ sub: MEMBER, provider: 'kakao' }, 401, null);
+  await unlink({ sub: 'x', provider: 'kakao' }, 400);
+  assert.equal(accounts.length, 2);
+
+  console.log('SSO social login, link and unlink: service auth, per-provider audience checks, Apple token verification, member creation/reuse, consent record, provider failures and member rules passed.');
 } finally {
   axios.defaults.adapter = originalAdapter;
   await app?.close();
