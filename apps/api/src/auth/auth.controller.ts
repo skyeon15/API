@@ -41,6 +41,7 @@ import {
 } from '../common/utils/session-token.util.js';
 import { resolveApiBaseUrl } from '../common/utils/request-url.util.js';
 import { COOKIE_OPTIONS, setSessionCookies } from './session-cookie.util.js';
+import { LegalConsentsService } from '../legal/legal-consents.service.js';
 
 
 // 내 정보 화면에서 추가로 이을 수 있는 수단(웹 인증 흐름이 있는 것).
@@ -59,6 +60,7 @@ export class AuthController {
     private readonly jwtService: JwtService,
     @InjectRepository(OauthClient)
     private readonly oauthClientRepo: Repository<OauthClient>,
+    private readonly legalConsents: LegalConsentsService,
   ) {}
 
   // --- OIDC Standard Endpoints ---
@@ -118,6 +120,19 @@ export class AuthController {
       loginUrl.searchParams.set('scope', scope);
       loginUrl.searchParams.set('state', state);
       return res.redirect(loginUrl.toString());
+    }
+
+    // 약관 동의 관문. 그 서비스(와 플랫폼)의 문서에 동의한 기록이 없으면 동의 화면을 먼저 거친다.
+    // 처음 연결할 때 한 번이고, 그 뒤 로그인에서는 뜨지 않는다. 화면이 동의를 적은 뒤 이 주소로 되돌아온다.
+    // 🔴 autoGrant 와 무관하다 — autoGrant 는 «정보 제공 범위» 동의를 생략하는 것이지 약관이 아니다.
+    const pending = await this.legalConsents.pendingForService(userId, clientId);
+    if (pending.length) {
+      const consentUrl = new URL(`${CONFIG.WEB_URL}/consent`);
+      consentUrl.searchParams.set('client_id', clientId);
+      consentUrl.searchParams.set('redirect_uri', redirectUri);
+      consentUrl.searchParams.set('scope', scope);
+      consentUrl.searchParams.set('state', state);
+      return res.redirect(consentUrl.toString());
     }
 
     const code = await this.authService.authorize({
@@ -187,7 +202,12 @@ export class AuthController {
     }
 
     // scope 만큼만 내려준다. 서비스 관리자 여부(isServiceAdmin)는 토큰의 aud 기준이다.
-    return this.authService.getUserinfo(payload);
+    const userinfo = await this.authService.getUserinfo(payload);
+    // 그 서비스(aud)의 마케팅 수신 동의. 한 번도 답하지 않았으면 null 이다
+    const marketing = payload.aud
+      ? await this.legalConsents.marketingState(payload.sub, payload.aud)
+      : null;
+    return { ...userinfo, marketingAgreed: marketing?.agreed ?? null };
   }
 
   @Get('client/:clientId')

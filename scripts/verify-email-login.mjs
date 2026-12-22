@@ -53,6 +53,7 @@ try {
   const { OauthClient } = await compiled('auth/entities/oauth-client.entity.js');
   const { AuthService } = await compiled('auth/auth.service.js');
   const { AuthController } = await compiled('auth/auth.controller.js');
+  const { LegalConsentsService } = await compiled('legal/legal-consents.service.js');
   const { EmailAuthService } = await compiled('auth/email-auth.service.js');
   const { ResendMailProvider } = await compiled('mail/providers/resend.provider.js');
   const { EmailAuthController } = await compiled('auth/email-auth.controller.js');
@@ -105,6 +106,8 @@ try {
       { provide: AuthService, useValue: auth },
       { provide: EmailAuthService, useValue: emailAuth },
       { provide: getRepositoryToken(OauthClient), useValue: {} },
+      // authorize 의 약관 동의 관문. 이 검증은 관문을 다루지 않으므로 «받을 문서 없음»으로 둔다
+      { provide: LegalConsentsService, useValue: { pendingForService: async () => [] } },
     ],
   }).compile();
   app = module.createNestApplication({ logger: false });

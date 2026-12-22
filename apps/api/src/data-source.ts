@@ -21,6 +21,8 @@ import { AlimtalkChannel } from './alimtalk/entities/channel.entity.js';
 import { AlimtalkTemplate } from './alimtalk/entities/template.entity.js';
 import { AlimtalkMessage } from './alimtalk/entities/message.entity.js';
 import { MailMessage } from './mail/entities/mail-message.entity.js';
+import { LegalConsent } from './legal/entities/legal-consent.entity.js';
+import { MarketingConsent } from './legal/entities/marketing-consent.entity.js';
 import 'dotenv/config';
 
 export const AppDataSource = new DataSource({
@@ -54,6 +56,8 @@ export const AppDataSource = new DataSource({
     AlimtalkMessage,
     MailMessage,
     WithdrawnUserArchive,
+    LegalConsent,
+    MarketingConsent,
   ],
   migrations: ['src/migrations/*.ts'],
   migrationsTransactionMode: 'each',

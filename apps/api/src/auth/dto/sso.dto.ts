@@ -123,6 +123,15 @@ export class SsoUserinfoResponseDto {
     example: false,
   })
   isServiceAdmin: boolean;
+
+  @ApiProperty({
+    description:
+      '이 서비스의 마케팅 정보 수신 동의. 한 번도 답하지 않았으면 null. 광고성 메시지는 true 일 때만 보내세요',
+    example: true,
+    nullable: true,
+    type: Boolean,
+  })
+  marketingAgreed: boolean | null;
 }
 
 export class SsoClientInfoResponseDto {

@@ -11,6 +11,7 @@ import { SsoSocialLoginController } from './sso-social-login.controller.js';
 import { SocialTokenService } from './social-token.service.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { MailProviderModule } from '../mail/mail-provider.module.js';
+import { LegalModule } from '../legal/legal.module.js';
 import { User } from '../users/entities/user.entity.js';
 import { ApiKey } from '../admin/entities/api-key.entity.js';
 import { RefreshToken } from './entities/refresh-token.entity.js';
@@ -37,6 +38,7 @@ import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
       }),
     }),
     MailProviderModule,
+    forwardRef(() => LegalModule), // authorize 의 약관 동의 관문
   ],
   providers: [AuthService, EmailAuthService, SocialTokenService, JwtAuthGuard],
   controllers: [
