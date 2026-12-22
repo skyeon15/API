@@ -8,17 +8,16 @@ import {
   Put,
   Delete,
   Query,
-  UnauthorizedException,
   BadRequestException,
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { Repository } from 'typeorm';
 import { OauthClient } from './entities/oauth-client.entity.js';
 import { OauthGrant, GrantStatus } from './entities/oauth-grant.entity.js';
 import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
 import { UserStatus } from '../users/entities/user.entity.js';
+import { authenticateServiceClient } from './service-client-auth.js';
 
 function positiveInteger(value: string | undefined, fallback: number, max: number) {
   const number = Number(value);
@@ -198,25 +197,9 @@ export class SsoMembersController {
       .andWhere('grant.status = :grantStatus', { grantStatus: GrantStatus.ACTIVE });
   }
 
-  private async authenticate(authorization: string | undefined) {
+  private authenticate(authorization: string | undefined) {
     // Server credentials also support a service's separate administrator login.
-    // Never accept a client ID from the query independently of this credential.
-    if (!authorization?.startsWith('Basic ') || authorization.length > 4096) {
-      throw new UnauthorizedException('서비스 인증이 필요합니다.');
-    }
-    const credentials = Buffer.from(authorization.slice(6), 'base64').toString('utf8');
-    const separator = credentials.indexOf(':');
-    if (separator < 1) throw new UnauthorizedException('서비스 인증에 실패했습니다.');
-    const clientId = credentials.slice(0, separator);
-    const suppliedSecret = credentials.slice(separator + 1);
-    const client = await this.clients.findOneBy({ clientId });
-    const digest = (value: string) => createHash('sha256').update(value).digest();
-    const matches = timingSafeEqual(digest(suppliedSecret), digest(client?.clientSecret ?? ''));
-    if (!client?.clientSecret || !suppliedSecret || !matches) {
-      throw new UnauthorizedException('서비스 인증에 실패했습니다.');
-    }
-
-    return client;
+    return authenticateServiceClient(this.clients, authorization);
   }
 }
 
