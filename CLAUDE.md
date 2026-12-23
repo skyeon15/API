@@ -18,7 +18,7 @@
 
 플랫폼이 다른 서비스들의 **OAuth2 authorization code 기반 IdP** 역할을 한다 (OIDC 유사, 표준 완전 준수는 아님):
 
-- 엔드포인트: `GET /auth/authorize`(미로그인 시 web `/login`으로 리다이렉트) → `POST /auth/token`(code 교환, `client_secret` 필수, **redirect_uri 불일치 시 거부**) → `GET /auth/userinfo`. `id_token` 발급, scope별 클레임(profile/email/phone/address). **토큰 응답은 표준 snake_case가 아닌 camelCase**(`accessToken` 등) — 기성 OAuth 라이브러리 미호환
+- 엔드포인트: `GET /auth/authorize`(미로그인 시 web `/login`으로 리다이렉트) → `POST /auth/token`(code 교환, `client_secret` 필수, **redirect_uri 불일치 시 거부**) → `GET /auth/userinfo`. `id_token` 발급, scope별 클레임(profile/email/phone/address). 토큰 응답에는 **camelCase(`accessToken` 등)와 표준 snake_case(`access_token`·`id_token`·`token_type`·`expires_in`)가 같은 값으로 함께** 들어 있다 — 자체 연동 서비스는 camelCase 를 읽고, 기성 OIDC 클라이언트는 snake_case 를 읽는다(아래 «기성 OIDC 클라이언트»)
 - Swagger(`/docs`)에는 **SSO 4개**(authorize/token/userinfo/client/:clientId, 태그 '통합 로그인(SSO)')만 노출. 자체 로그인(소셜/세션)은 `@ApiExcludeEndpoint`로 개별 제외
 - 클라이언트 = `oauth_clients` 테이블: `redirectUris`, `allowedScopes`, 로그인 UI 브랜딩(`logoUrl`/`primaryColor`/`themeConfig`), `autoGrant`(내부 서비스 동의 생략). 사용자별 동의 이력은 `oauth_grants`
 - 서비스 회원 조회: `GET /sso/members`는 서버의 `Authorization: Basic base64(clientId:clientSecret)`로 자기 서비스의 ACTIVE 동의 계정만 조회한다. 이름·전화·이메일 검색, 최신 홈페이지 최초 로그인 순, 페이지당 최대 100명. `GET /sso/members/:id`는 같은 인증·동의 조건으로 회원 기본정보, 닉네임·생년월일, 전화번호 확인 여부, 계정 주소를 조회한다. 다른 서비스 회원과 철회한 동의는 404이며 CI·결제 고객 ID·수령 비밀키 등은 반환하지 않는다. 연락처와 검색은 계정별 동의 scope를 따르며 계정 생성일과 서비스 최초 로그인일을 구분한다. 관리자 UI를 가진 서비스는 자체 관리자 인증을 먼저 확인해야 한다. 응답은 `private, no-store`, Swagger에는 노출하지 않는다. 검증: `node scripts/verify-sso-members.mjs` (`MEMBERS_TEST_PGLITE`로 외부 PGlite 설치 경로 지정 가능).
@@ -30,7 +30,24 @@
 - 소셜 로그인은 인증된 `(provider, providerUserId)`로만 사용자를 찾는다. 기존 세션이나 이메일·CI 일치로 새 소셜 계정을 기존 사용자에게 연결하지 않는다. 이미 저장된 연결은 계속 로그인에 사용하며, 처음 인증한 소셜 계정은 신규 가입한다. 이메일·CI가 기존 사용자와 충돌하면 400으로 기존 로그인 수단 사용을 안내한다. 프로필에는 저장된 로그인 계정 조회·해제만 제공한다. 검증: `node scripts/verify-social-login.mjs`.
 - 계정 상태: `users.status`가 `ACTIVE`가 아니면(`WITHDRAWN` 탈퇴·`BLOCKED` 차단) 새 토큰을 하나도 내주지 않는다. 이메일 로그인·소셜 로그인(기존 연결)·`/auth/authorize`·`/auth/token`·세션 갱신·SSO 리프레시가 모두 `assertActive`로 401을 낸다. 이미 나간 액세스 토큰(15분)은 만료까지 유효하므로 즉시 끊으려면 `refresh_tokens`도 지운다. 검증: `verify-social-login.mjs`에 탈퇴·차단 케이스 포함.
 - 회원 탈퇴(`users/account-withdrawal.service.ts`, 2026-12-10): 웹 `/profile/withdraw` → `GET/POST /auth/me/withdrawal`(브라우저 세션만). 진행 중 주문·포인트가 있어도 막지 않고 화면에서 알린다. 계정 행은 지우지 않고 개인정보 칸을 비운다(이름 «탈퇴한 회원»). 이름·메일·전화는 **언제나** `withdrawn_user_archives`에 5년 분리보관한다(플랫폼은 연동 서비스의 주문을 모르므로 «결제 기록 없음»으로 파기하지 않는다, 2026-12-10 사용자 결정). `reason` 은 플랫폼 결제 기록(`payment_transactions.userId` 또는 `externalUserId`)이 있으면 `payment_records`, 없으면 `service_records`. 결제 기록이 있으면 Stripe Customer 를 남기고, 없으면 Customer 는 지운다. 토큰·소셜 연결은 지우고, 카드는 비활성화 후 PG에서도 삭제(실패는 로그만), 동의(`oauth_grants`)는 REVOKED 로 남긴다(어느 서비스 회원이었는지 알아야 통지할 수 있다). 판매자·API 키·웹훅·서비스 관리자·ADMIN/DEVELOPER 계정은 본인 탈퇴를 막는다. AdminJS 에서 상태만 `WITHDRAWN` 으로 바꾼 계정(`withdrawnAt` 없음)은 6시간 주기 점검이 (계정 병합으로 WITHDRAWN 이 된 옛 계정, 즉 `metadata.mergedIntoUserId` 가 있는 계정은 빼고) 같은 처리로 마무리하고, 같은 점검이 기한 지난 분리보관을 파기한다. 연동 서비스는 `GET /sso/members/withdrawn?after=&limit=`(서비스 Basic 인증, 커서 = `withdrawnAt_id`)로 탈퇴자를 가져가 자기 데이터를 정리한다. 검증: `node scripts/verify-account-withdrawal.mjs`(격리 Docker PostgreSQL·실제 마이그레이션·PG 대체).
-- **미구현**: `.well-known/openid-configuration`(discovery), PKCE — 클라이언트는 secret 보관 가능한 confidential(백엔드)이어야 함
+- **미구현**: PKCE — 클라이언트는 secret 보관 가능한 confidential(백엔드)이어야 함
+
+#### 기성 OIDC 클라이언트(Cloudflare Access 등) — id_token 은 RS256 + JWKS (2026-12-23)
+
+Cloudflare Access 의 Generic OIDC IdP 로 이 SSO 를 붙일 수 있게 표준에 어긋나던 곳을 맞췄다. 기존 연동 서비스가 읽는 것은 하나도 빼지 않았다(전부 덧붙임).
+
+- **id_token 서명은 RS256**(`id-token-key.service.ts`). 개인키는 env `API_OIDC_PRIVATE_KEY`(RSA PEM. 한 줄로 넣을 수 있게 `\n` 표기와 base64 로 감싼 PEM 도 받는다), 공개키는 `GET /auth/jwks`(`kid` = RFC 7638 지문, `alg: RS256`, `use: sig`). 액세스 토큰·세션 토큰은 종전대로 HS256(`API_JWT_SECRET`)이다 — 플랫폼만 검증하는 토큰이라 공개키가 필요 없다
+  - 🔴 **env 가 없거나 읽을 수 없으면 종전처럼 HS256 으로 서명하고 JWKS 는 빈 목록**이다(부팅은 된다, 로그에 경고·오류 한 줄). 부팅 때 열쇠를 임의로 만들지 않는다 — 재시작마다 공개키가 바뀌어 공개키를 캐시한 쪽의 로그인이 조용히 깨진다
+  - 🔴 HS256 id_token 은 `{ sub }` 가 있고 `typ` 이 없어 **세션 토큰으로 통한다**(쿠키에 실으면 `/auth/me` 가 열린다). RS256 이면 플랫폼 비밀키로 검증되지 않아 막힌다 — 운영에는 개인키를 반드시 넣는다
+  - 🔴 서명은 모듈의 `JwtService` 가 아니라 전용 인스턴스로 한다(모듈 것은 비밀키가 먼저 잡힌다. 애플 토큰 검증과 같은 함정)
+  - 열쇠를 바꾸면 `kid` 가 바뀐다. 옛 공개키를 함께 내주는 장치는 없으므로 바꾼 직후 1시간(id_token 수명) 안에 발급된 토큰은 검증되지 않는다 — 자체 연동 서비스는 서명을 검증하지 않아 영향이 없고, Cloudflare 는 로그인 순간에만 검증한다
+- `iss` 는 `oidcIssuer()` = env `API_OIDC_ISSUER`, 없으면 `{API_WEB_URL}/api`(운영 `https://platform.bbforest.net/api`). 예전 고정값 `https://gaon.bbforest.net` 은 죽은 주소였다. discovery 는 `GET /.well-known/openid-configuration`(공개 주소로는 `{iss}/.well-known/openid-configuration`), `oidc-discovery.controller.ts`
+- `POST /auth/token`: 본문은 JSON·`application/x-www-form-urlencoded` 둘 다, 클라이언트 인증은 본문(`client_id`·`client_secret`) 또는 `Authorization: Basic`(본문이 우선)
+- `GET /auth/authorize`: `nonce` 를 받으면 id_token 의 `nonce` 로 돌려준다(로그인·가입·동의 화면을 거쳐도 유지 — `apps/web/lib/auth-redirect.ts`). `state` 는 **인코딩해서** 돌려준다(예전엔 디코딩된 값을 그대로 붙여 `+`·`=`·`&` 가 든 state 가 깨졌다)
+- 🔴 Cloudflare 는 userinfo 를 부르지 않고 **id_token 의 `email` 클레임으로 사용자를 식별**한다. scope 에 `email` 이 있어야 하고(클라이언트 `allowedScopes` 에도), `users.email` 이 비어 있는 회원은 로그인하지 못한다. `users.email` 은 본인이 고칠 수 있는 연락처라 **Cloudflare 정책을 이메일 값으로 걸면 안 된다** — 누가 통과하는지는 아래 통과 요건으로 플랫폼에서 정한다
+- **로그인 통과 요건 `oauth_clients.requiredAdminOf`**: 서비스(clientId)를 적어 두면 **그 서비스의 관리자(`oauth_client_admins`)만** 이 클라이언트로 로그인한다. 자체 권한 화면이 없는 기성 도구를 «저 서비스 관리자만» 쓰게 하는 장치다(예: Paperclip 용 클라이언트에 `paran-marketing`). 검사는 `AuthService.assertClientAccess` 한 곳 — authorize(코드를 내주지 않고 web `/denied?client_id=` 안내 화면으로), 토큰 교환·갱신(403). 비어 있으면(기존 클라이언트 전부) 누구나 통과한다. 관리 콘솔 `/manage` SSO 섹션의 «로그인 통과 요건»에서 고른다. 서비스가 자체로 관리하는 권한(파란마케팅의 직원 `staff.enabled` 등)은 플랫폼이 모른다 — 플랫폼이 아는 서비스별 권한은 관리자 명단뿐이다
+- Cloudflare 에 넣는 값: Auth URL `{iss}/auth/authorize`, Token URL `{iss}/auth/token`, Certificate URL `{iss}/auth/jwks`, PKCE 끔, scope 기본값(`openid email profile`). 클라이언트의 `redirectUris` 는 `https://<팀 이름>.cloudflareaccess.com/cdn-cgi/access/callback`
+- 검증: `node scripts/verify-oidc.mjs`(authorize → token → JWKS 로 id_token 서명 검증, 변조·남의 열쇠 거절, 통과 요건, HS256 폴백. DB·네트워크 없음)
 
 #### 토큰 분리 — SSO 토큰은 세션이 아니다
 
@@ -57,6 +74,21 @@
   `/auth/clients/:id/admins` GET/POST/DELETE(`sso-admin.controller.ts`), 관리 콘솔은 `/manage` SSO 섹션의
   각 클라이언트 카드(`sso-client-admins.tsx`, 이메일로 추가). 서비스 자체 관리자 화면에서는 서버의
   서비스 인증으로 `PUT/DELETE /sso/members/:id/admin`을 호출해 ACTIVE 동의 회원의 해당 서비스 권한만 변경한다.
+- **`hasServiceAccess`**(서비스별 접근 허용): «관리자는 아니지만 이 전산을 쓸 수 있는 사람». 전산(클라이언트)마다
+  따로 준다(전 전산 공통 «직원» 그룹이 아니다). 값 = 그 서비스의 관리자 **또는** 접근 허용 목록
+  `oauth_client_access`(clientId+userId 유니크, 관리자 테이블과 같은 모양)에 있음. userinfo 에만 싣는다(id_token 에는
+  `isServiceAdmin` 도 없다). 관리자 지정과 경로가 짝을 이룬다 — 플랫폼 ADMIN 은 `/auth/clients/:id/access`
+  GET/POST/DELETE, 서비스 서버는 `PUT/DELETE /sso/members/:id/access`(응답 `{ hasServiceAccess }` 는 관리자 포함
+  실효값이라 관리자의 허용을 지워도 true), `GET /sso/members` 목록·상세에 회원별 `isServiceAdmin`·`hasServiceAccess`.
+  - 🔴 **플랫폼은 막지 않는다.** `oauth_clients.requireApproval`(승인제)은 관리 콘솔 카드에 접근 허용 목록
+    (`sso-client-admins.tsx` 의 `kind="access"`)을 보여줄지만 정하는 표시다. `/auth/authorize`·`/auth/token` 은
+    그대로 통과시킨다 — 미허용 회원도 로그인은 되어야 서비스가 회원 목록에 띄우고 관리자가 허용할 수 있다.
+    차단은 서비스가 `hasServiceAccess` 를 보고 한다. (플랫폼이 로그인 자체를 막는 `requiredAdminOf` 와 다른 장치다)
+  - 🔴 **기본 닫힘.** `hasServiceAccess` 계산은 `requireApproval` 을 보지 않는다 — 꺼져 있어도 목록에 없으면 false 다.
+    누구나 쓰는 서비스는 이 값을 무시하면 된다.
+  - 접근 허용만 받은 계정은 운영 계정이 아니라 본인 탈퇴를 막지 않고, 탈퇴 때 허용 행을 지운다.
+  - 검증: `verify-sso-members.mjs`(클레임 계산·PUT/DELETE 멱등성·다른 서비스 회원 404·기본 닫힘),
+    `verify-account-withdrawal.mjs`(실제 마이그레이션·탈퇴 정리).
 
 ### 전화번호 — 로그인 수단이 아니라 연락처
 

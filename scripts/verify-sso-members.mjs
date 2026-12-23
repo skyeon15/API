@@ -74,6 +74,8 @@ try {
   const { OauthClient } = await compiled('auth/entities/oauth-client.entity.js');
   const { OauthGrant } = await compiled('auth/entities/oauth-grant.entity.js');
   const { OauthClientAdmin } = await compiled('auth/entities/oauth-client-admin.entity.js');
+  const { OauthClientAccess } = await compiled('auth/entities/oauth-client-access.entity.js');
+  const { AuthService } = await compiled('auth/auth.service.js');
   const { User } = await compiled('users/entities/user.entity.js');
   const source = new DataSource({ type: 'postgres', entities: [User, OauthClient, OauthGrant] });
   await source.buildMetadatas();
@@ -94,6 +96,25 @@ try {
     { clientId: 'empty-secret', clientSecret: '' },
   ];
   const serviceAdmins = new Set();
+  const serviceAccess = new Set();
+  // Admin and access lists share one shape; both are in-memory sets keyed by `clientId:userId`.
+  const roleRepo = rows => ({
+    existsBy: async ({ clientId, userId }) => rows.has(`${clientId}:${userId}`),
+    countBy: async ({ clientId, userId }) => Number(rows.has(`${clientId}:${userId}`)),
+    find: async ({ where }) => where.userId.value
+      .filter(userId => rows.has(`${where.clientId}:${userId}`)).map(userId => ({ userId })),
+    createQueryBuilder: () => {
+      let row;
+      const query = {
+        insert: () => query,
+        values: value => { row = value; return query; },
+        orIgnore: () => query,
+        execute: async () => { rows.add(`${row.clientId}:${row.userId}`); },
+      };
+      return query;
+    },
+    delete: async ({ clientId, userId }) => { rows.delete(`${clientId}:${userId}`); },
+  });
   const module = await Test.createTestingModule({
     controllers: [SsoMembersController],
     providers: [
@@ -108,20 +129,8 @@ try {
           return builder;
         },
       } },
-      { provide: getRepositoryToken(OauthClientAdmin), useValue: {
-        existsBy: async ({ clientId, userId }) => serviceAdmins.has(`${clientId}:${userId}`),
-        createQueryBuilder: () => {
-          let row;
-          const query = {
-            insert: () => query,
-            values: value => { row = value; return query; },
-            orIgnore: () => query,
-            execute: async () => { serviceAdmins.add(`${row.clientId}:${row.userId}`); },
-          };
-          return query;
-        },
-        delete: async ({ clientId, userId }) => { serviceAdmins.delete(`${clientId}:${userId}`); },
-      } },
+      { provide: getRepositoryToken(OauthClientAdmin), useValue: roleRepo(serviceAdmins) },
+      { provide: getRepositoryToken(OauthClientAccess), useValue: roleRepo(serviceAccess) },
     ],
   }).compile();
   app = module.createNestApplication();
@@ -147,7 +156,8 @@ try {
   assert.equal(first.body.items[0].name, null);
   assert.equal(first.body.items[0].email, null);
   assert.equal(first.body.items[0].phone, null);
-  assert.deepEqual(Object.keys(first.body.items[0]).sort(), ['createdAt', 'email', 'firstLoginAt', 'id', 'name', 'phone', 'status']);
+  assert.deepEqual(Object.keys(first.body.items[0]).sort(), ['createdAt', 'email', 'firstLoginAt', 'hasServiceAccess', 'id', 'isServiceAdmin', 'name', 'phone', 'status']);
+  assert(first.body.items.every(item => item.isServiceAdmin === false && item.hasServiceAccess === false), 'access is closed by default');
   assert.equal(first.body.items[0].createdAt, '2025-01-01T00:00:00.000Z');
   assert.equal(first.body.items[0].firstLoginAt, '2026-02-01T00:00:00.000Z');
   assert.equal(first.body.items[1].id, 'a-35');
@@ -176,13 +186,14 @@ try {
   assert.equal(detail.headers['cache-control'], 'private, no-store');
   assert.equal(detail.body.id, memberId);
   assert.equal(detail.body.isServiceAdmin, false);
+  assert.equal(detail.body.hasServiceAccess, false);
   assert.equal(detail.body.createdAt, '2026-01-01T00:00:00.000Z');
   assert.equal(detail.body.firstLoginAt, '2026-01-02T00:00:00.000Z');
   assert.equal(detail.body.nickname, '닉네임');
   assert.equal(detail.body.birthDate, '1990-01-01');
   assert.equal(detail.body.phoneVerified, false);
   assert.equal(detail.body.address.line1, '서울시 주소');
-  assert.deepEqual(Object.keys(detail.body).sort(), ['address','birthDate','createdAt','email','firstLoginAt','id','isServiceAdmin','name','nickname','phone','phoneVerified','status'].sort());
+  assert.deepEqual(Object.keys(detail.body).sort(), ['address','birthDate','createdAt','email','firstLoginAt','hasServiceAccess','id','isServiceAdmin','name','nickname','phone','phoneVerified','status'].sort());
   const adminRoute = `/sso/members/${memberId}/admin`;
   assert.equal((await http.put(adminRoute)).status, 401);
   assert.equal((await http.delete(adminRoute)).status, 401);
@@ -197,13 +208,86 @@ try {
   assert.equal(serviceAdmins.size, 1);
   assert.equal((await http.delete(adminRoute).set('Authorization', auth())).body.isServiceAdmin, false);
   assert.equal(serviceAdmins.size, 0);
+  // --- Service access: PUT/DELETE /sso/members/:id/access ---
+  const accessRoute = `/sso/members/${memberId}/access`;
+  const memberDetail = async () => (await http.get(`/sso/members/${memberId}`).set('Authorization', auth())).body;
+  assert.equal((await http.put(accessRoute)).status, 401);
+  assert.equal((await http.delete(accessRoute)).status, 401);
+  // Another service's member, a revoked consent, an unknown id and a malformed id are all 404 and change nothing.
+  assert.equal((await http.put(accessRoute).set('Authorization', auth('store-b', 'fixture-b-secret'))).status, 404);
+  assert.equal((await http.put(`/sso/members/${otherId}/access`).set('Authorization', auth())).status, 404);
+  assert.equal((await http.put(`/sso/members/${revokedId}/access`).set('Authorization', auth())).status, 404);
+  assert.equal((await http.put('/sso/members/bad-id/access').set('Authorization', auth())).status, 404);
+  assert.equal((await http.delete(`/sso/members/${otherId}/access`).set('Authorization', auth())).status, 404);
+  assert.equal(serviceAccess.size, 0);
+  // PUT is idempotent.
+  const granted = await http.put(accessRoute).set('Authorization', auth());
+  assert.equal(granted.status, 200);
+  assert.equal(granted.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(granted.body, { hasServiceAccess: true });
+  assert.deepEqual((await http.put(accessRoute).set('Authorization', auth())).body, { hasServiceAccess: true });
+  assert.equal(serviceAccess.size, 1);
+  assert.deepEqual([(await memberDetail()).isServiceAdmin, (await memberDetail()).hasServiceAccess], [false, true]);
+  assert.equal(serviceAdmins.size, 0, 'granting access must not grant admin');
+  // A service cannot touch another service's grant.
+  assert.equal((await http.delete(accessRoute).set('Authorization', auth('store-b', 'fixture-b-secret'))).status, 404);
+  assert.equal(serviceAccess.size, 1);
+  // DELETE is idempotent.
+  assert.deepEqual((await http.delete(accessRoute).set('Authorization', auth())).body, { hasServiceAccess: false });
+  const again = await http.delete(accessRoute).set('Authorization', auth());
+  assert.equal(again.status, 200);
+  assert.deepEqual(again.body, { hasServiceAccess: false });
+  assert.equal(serviceAccess.size, 0);
+  assert.equal((await memberDetail()).hasServiceAccess, false);
+  // An admin has access without a grant; revoking the grant reports the effective value and keeps the admin role.
+  await http.put(`/sso/members/${memberId}/admin`).set('Authorization', auth());
+  assert.deepEqual([(await memberDetail()).isServiceAdmin, (await memberDetail()).hasServiceAccess], [true, true]);
+  assert.deepEqual((await http.delete(accessRoute).set('Authorization', auth())).body, { hasServiceAccess: true });
+  assert.equal(serviceAdmins.size, 1);
+  await http.delete(`/sso/members/${memberId}/admin`).set('Authorization', auth());
+  assert.equal((await memberDetail()).hasServiceAccess, false);
+  // The member list carries both flags per member.
+  serviceAdmins.add('store-a:a-35');
+  serviceAccess.add('store-a:a-34');
+  serviceAccess.add('store-b:a-33');
+  const flags = Object.fromEntries((await get({})).body.items.map(item => [item.id, [item.isServiceAdmin, item.hasServiceAccess]]));
+  assert.deepEqual(flags['a-35'], [true, true]);
+  assert.deepEqual(flags['a-34'], [false, true]);
+  assert.deepEqual(flags['a-33'], [false, false], "another service's grant must not count");
+  serviceAdmins.clear();
+  serviceAccess.clear();
+
+  // --- userinfo claim: hasServiceAccess = admin OR granted, for the token's `aud` only ---
+  // The client repository throws on any read: the claim must not depend on `requireApproval` (closed by default).
+  const noClientRead = new Proxy({}, { get: () => { throw new Error('userinfo must not read the client'); } });
+  const authService = new AuthService(
+    { findOneBy: async ({ id }) => ({ id, name: '회원' }) }, {}, {}, noClientRead, {},
+    roleRepo(serviceAdmins), {}, {}, {}, roleRepo(serviceAccess));
+  const claims = async (aud, sub = 'user-1') => {
+    const info = await authService.getUserinfo({ sub, aud, scope: 'openid' });
+    return [info.isServiceAdmin, info.hasServiceAccess];
+  };
+  assert.deepEqual(await claims('store-a'), [false, false], 'neither admin nor granted');
+  serviceAccess.add('store-a:user-1');
+  assert.deepEqual(await claims('store-a'), [false, true], 'granted');
+  assert.deepEqual(await claims('store-b'), [false, false], 'a grant counts only for its own service');
+  assert.deepEqual(await claims('store-a', 'user-2'), [false, false]);
+  assert.deepEqual(await claims(undefined), [false, false], 'a token without aud has no service');
+  serviceAccess.clear();
+  serviceAdmins.add('store-a:user-1');
+  assert.deepEqual(await claims('store-a'), [true, true], 'admin');
+  serviceAccess.add('store-a:user-1');
+  assert.deepEqual(await claims('store-a'), [true, true], 'admin and granted');
+  serviceAdmins.clear();
+  serviceAccess.clear();
+
   const hidden = await http.get(`/sso/members/${hiddenId}`).set('Authorization', auth());
   assert.equal(hidden.status, 200);
   for (const field of ['name','email','phone','nickname','birthDate','phoneVerified','address']) assert.equal(hidden.body[field], null);
   for (const id of [otherId, revokedId, 'bad-id', '10000000-0000-4000-8000-000000000099']) {
     assert.equal((await http.get(`/sso/members/${id}`).set('Authorization', auth())).status, 404);
   }
-  console.log('OK: real HTTP authentication, member detail, tenant isolation, revoked consent, profile/contact/address scope privacy, literal search, formatted phone search, pagination bounds and no-store; PostgreSQL CTE fixtures only, read-only.');
+  console.log('OK: real HTTP authentication, member detail, service access grant/revoke and userinfo claim, tenant isolation, revoked consent, profile/contact/address scope privacy, literal search, formatted phone search, pagination bounds and no-store; PostgreSQL CTE fixtures only, read-only.');
 } finally {
   if (app) await app.close();
   if (process.env.MEMBERS_TEST_PGLITE) await db.close(); else await db.end();

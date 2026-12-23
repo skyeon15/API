@@ -52,6 +52,7 @@ try {
     UserSocialAccount: 'auth/entities/user-social-account.entity.js',
     OauthClient: 'auth/entities/oauth-client.entity.js', OauthGrant: 'auth/entities/oauth-grant.entity.js',
     OauthClientAdmin: 'auth/entities/oauth-client-admin.entity.js',
+    OauthClientAccess: 'auth/entities/oauth-client-access.entity.js',
     AuditLog: 'audit/entities/audit-log.entity.js',
     AlimtalkChannel: 'alimtalk/entities/channel.entity.js',
     AlimtalkTemplate: 'alimtalk/entities/template.entity.js',
@@ -112,6 +113,11 @@ try {
     await m.insert(E.UserSocialAccount, { userId: id, provider: 'naver', providerUserId: `naver-${id}` });
   }
   await m.insert(E.OauthGrant, { userId: ids.other, clientId: 'store-b', grantedScopes: ['openid'] });
+  // 접근 허용만 받은 회원은 운영 계정이 아니다 — 탈퇴를 막지 않고 허용 행만 지운다.
+  await m.insert(E.OauthClientAccess, [
+    { userId: ids.plain, clientId: 'store-a' }, { userId: ids.other, clientId: 'store-a' },
+  ]);
+  assert.equal((await m.findOneBy(E.OauthClient, { clientId: 'store-a' })).requireApproval, false);
   await m.insert(E.PaymentMethod, [
     { userId: ids.plain, provider: 'payapp', cardName: '카드', cardNo: '1234', billingKey: 'bill-plain' },
     { userId: ids.payer, provider: 'stripe', cardName: '카드', cardNo: '4242', billingKey: 'pm_payer' },
@@ -151,6 +157,8 @@ try {
   assert.equal(await m.countBy(E.RefreshToken, { userId: ids.plain }), 0);
   assert.equal(await m.countBy(E.UserSocialAccount, { userId: ids.plain }), 0);
   assert.equal((await m.findOneBy(E.OauthGrant, { userId: ids.plain })).status, 'REVOKED');
+  assert.equal(await m.countBy(E.OauthClientAccess, { userId: ids.plain }), 0);
+  assert.equal(await m.countBy(E.OauthClientAccess, { userId: ids.other }), 1, '남의 접근 허용은 그대로');
   assert.equal((await m.findOneBy(E.PaymentMethod, { userId: ids.plain })).isActive, false);
   assert.deepEqual(released.payapp, ['bill-plain']);
   assert.deepEqual(released.stripeCustomer, ['cus_1']);
