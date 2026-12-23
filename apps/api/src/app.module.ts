@@ -1,9 +1,7 @@
 import { Logger, Module } from '@nestjs/common';
-import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { APP_INTERCEPTOR } from '@nestjs/core';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
-import { AdminPanelModule } from './admin/admin.module.js';
-import { IpRestrictionGuard } from './common/guards/ip-restriction.guard.js';
 import { LoggingInterceptor } from './common/logging.interceptor.js';
 import { truncateBody } from './common/log-utils.js';
 import { ServeStaticModule } from '@nestjs/serve-static';
@@ -165,7 +163,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
         };
       },
     }),
-    AdminPanelModule,
     UserModule,
     AuditModule,
     WruaModule,
@@ -187,10 +184,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
   controllers: [AppController],
   providers: [
     AppService,
-    {
-      provide: APP_GUARD,
-      useClass: IpRestrictionGuard,
-    },
     {
       provide: APP_INTERCEPTOR,
       useClass: LoggingInterceptor,

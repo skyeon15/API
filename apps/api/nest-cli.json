@@ -4,9 +4,6 @@
   "sourceRoot": "src",
   "compilerOptions": {
     "deleteOutDir": true,
-    "assets": [
-      "public/**/*",
-      { "include": "admin/components/**/*.tsx", "watchAssets": true }
-    ]
+    "assets": ["public/**/*"]
   }
 }

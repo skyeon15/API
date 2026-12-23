@@ -1,5 +1,4 @@
 import 'reflect-metadata';
-import './admin-setup.js';
 import { config } from 'dotenv';
 import path from 'path';
 

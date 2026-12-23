@@ -35,7 +35,7 @@ type CardToRelease = Pick<PaymentMethod, 'id' | 'provider' | 'billingKey'>;
  *   플랫폼에 결제 기록이 없어도 연동 서비스의 주문이 있을 수 있어서다(2026-12-10 사용자 결정).
  * - 연동 서비스는 `/sso/members/withdrawn` 으로 탈퇴자를 가져가 자기 데이터를 정리한다.
  *   그래서 동의(oauth_grants)는 지우지 않고 REVOKED 로 남긴다 — 지우면 어느 서비스 회원이었는지 잃는다.
- * - AdminJS 에서 상태만 WITHDRAWN 으로 바꾼 계정(withdrawnAt 없음)도 주기 점검이 같은 처리로 마무리한다.
+ * - DB 에서 상태만 WITHDRAWN 으로 바꾼 계정(withdrawnAt 없음)도 주기 점검이 같은 처리로 마무리한다.
  */
 @Injectable()
 export class AccountWithdrawalService implements OnModuleInit, OnModuleDestroy {
