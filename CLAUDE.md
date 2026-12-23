@@ -4,7 +4,7 @@
 
 ## 구조
 
-- `apps/api` — NestJS (**ESM**), 포트 10151. 주요 모듈: `users`(프로필·결제), `auth`, `legal`(약관·동의 기록), `admin`(API 키), `alimtalk`, `mail`, `audit`, `common`(가드·유틸), `migrations`
+- `apps/api` — NestJS (**ESM**), 포트 10151. 주요 모듈: `users`(프로필·결제), `auth`, `legal`(약관·마케팅 수신 동의), `admin`(API 키), `alimtalk`, `mail`, `audit`, `common`(가드·유틸), `migrations`
 - `apps/web` — Next.js 15, 포트 10150. `/api/*`를 API(10151)로 리버스프록시(`next.config.ts` rewrites). 브라우저는 항상 상대경로 `/api/*` 호출
 - 운영: **단일 이미지**(api+web 동시 구동, `Dockerfile`+`docker-entrypoint.sh`) → `./build.sh`로 GHCR push → Coolify 배포. 공개 도메인 `https://platform.bbforest.net` (Cloudflare → Caddy → web 10150 → rewrite → api 10151)
 - env는 **Doppler**(`api-platform` 프로젝트, prd/stg/dev). 컨테이너는 `doppler run`으로 부팅 시 주입. 컨벤션: API용 `API_` 접두사, web 클라이언트용 `NEXT_PUBLIC_`
@@ -240,43 +240,50 @@ Customer 에 남의 카드가 섞이는 것»이다. 그래도 남의 서비스�
 allowedScopes 를 검사해야 한다. 🔴 지금 켜면 **allowedScopes 가 기본값(openid,profile)인 기존
 클라이언트의 로그인이 깨진다** — DB 를 먼저 채우고 켤 것.
 
-## 약관·방침 허브와 동의 기록 — `legal` 모듈 (2026-12-22)
+## 약관·방침 허브와 마케팅 수신 동의 — `legal` 모듈 (2026-12-22)
 
 여러 서비스에 흩어져 있던 이용약관·개인정보처리방침의 **원본을 플랫폼 한 곳**에 둔다.
-서비스는 본문을 복사해 두지 않고 여기서 받아 그리고, 동의 기록도 플랫폼이 갖는다.
+서비스는 본문을 복사해 두지 않고 여기서 받아 그리고, 마케팅 수신 동의 기록도 플랫폼이 갖는다.
+**약관·방침 동의는 기록하지 않는다**(2026-12-23 결정 — 동의하지 않으면 쓸 수 없으므로 이용이 곧 동의다. 기록하는 것은 선택 항목인 마케팅 수신 동의뿐).
 
 - **원본**: `apps/api/legal/index.json`(서비스·문서 목록) + `legal/<서비스>/<문서>/<시행일>.md`.
   **파일 이름이 판 번호다.** 서비스 id 는 `platform` 을 빼면 **OAuth `clientId` 와 같다**(`bbforest-shop`·`hapbbi`·`park050`).
-  `<시행일>.<언어>.md` 는 번역본(참고용, 판·동의 기록은 한국어 원본 기준). 제목과 시행일은 화면이 그리므로 본문에 넣지 않는다
-  - 🔴 **개정은 덮어쓰지 않고 새 시행일 파일을 추가한다.** 동의 기록이 판 번호로 본문을 가리킨다.
+  `<시행일>.<언어>.md` 는 번역본(참고용, 판은 한국어 원본 기준). 제목과 시행일은 화면이 그리므로 본문에 넣지 않는다
+  - 🔴 **개정은 덮어쓰지 않고 새 시행일 파일을 추가한다.** 지난 판도 판 번호로 계속 열려야 한다.
     시행일이 미래면 예고판으로 함께 공개되고 그날(KST)부터 현행이 된다 — 사전 공지가 이것으로 끝난다
   - 🔴 운영 이미지는 `Dockerfile` 이 `/app/legal` 로 복사한다(`process.cwd()/legal`, `public` 과 같은 규칙).
     문서가 목록에 있는데 본문이 없으면 **부팅에서 멈춘다**
   - 수집 항목·위탁 업체가 바뀌면 그 서비스 저장소가 아니라 **여기 문서를 고친다**
+  - **공통 값은 `legal/common.json` 한 곳에 둔다** — 회사명·대표·주소·보호책임자(성명·메일)·구제기관 목록.
+    본문에는 `{{company.name}}` · `{{company.ceo}}` · `{{company.address}}` · `{{privacyOfficer.name}}` ·
+    `{{privacyOfficer.email}}` · `{{remedyAgencies}}` 로 적고 응답 때 채운다(`fillCommon`). 새 문서도 값을 직접 적지 않는다.
+    값이 바뀌면 `history` 에 **새 `since` 항목을 추가**한다(기존 항목을 고치지 않는다) — 현행판·예고판은 오늘 값,
+    지난 판은 그 판이 현행이던 마지막 날의 값으로 나온다. 모든 항목이 같은 키를 다 가져야 하고, 본문이 없는 키를
+    가리키면 부팅에서 멈춘다. 번역본(en·ja)과 서비스 고유 값(햅삐 `hello@hapbbi.com`)은 본문에 그대로 둔다
 - **조회(공개)**: `GET /legal/documents`, `GET /legal/documents/:service/:document?version=&locale=`(마크다운).
   웹은 `/legal`(허브) · `/legal/<서비스>/<문서>` · 기존 `/terms`·`/privacy`(주소 유지, 같은 본문).
   웹 서버 컴포넌트가 `API_PROXY_TARGET` 으로 받으므로 **`force-dynamic`** 이다(이미지 빌드 때는 API 가 없다)
-- **동의 기록** `legal_consents`(회원·서비스·문서·판·시각·IP·UA, 같은 판은 처음 기록 유지).
-  🔴 **실제로 화면을 보고 누른 사건만 적는다** — 세션 쿠키로만 받고(`POST /legal/consents`), SSO 토큰·API 키로는 못 적는다.
-  `kind`: `agree`(약관, 동의 대상) / `notice`(개인정보처리방침, 고지 대상). 받는 자리는 둘이다:
-  가입 완료(`/register`, `method: signup`, 플랫폼 문서)와 **동의 관문**(`method: sso_connect`)
-- **동의 관문**: `GET /auth/authorize` 가 코드를 내주기 전에 `pendingForService(userId, clientId)` 를 본다.
-  플랫폼 문서 + 그 서비스 문서 중 기록이 없는 것이 있으면 웹 `/consent` 로 보내고, 화면이 적은 뒤 authorize 로 되돌아온다.
-  **서비스에 처음 연결할 때 한 번**이고 그 뒤 로그인에는 뜨지 않는다. `autoGrant` 와 무관하다(그건 정보 제공 범위 동의다)
-  - 개정해도 다시 묻지 않는다. **불리한 개정일 때만** `index.json` 문서에 `requiredSince: "<그 시행일>"` 을 올린다 —
-    그 판 이후에 동의한 기록이 없는 회원에게 화면이 다시 뜬다
-  - `consentAt: "service"` 인 서비스(햅삐플랜 — 자체 가입 화면에서 동의·마케팅 동의를 받는다, 에케봇)는 문서만 공개하고 묻지 않는다.
-    `index.json` 에 없는 서비스도 묻지 않는다(플랫폼 문서는 누구에게나 받는다)
-  - ⚠️ 배포 직후 **기존 회원 전원이 다음 SSO 로그인에서 한 번** 이 화면을 본다(그전에는 «간주» 고지뿐이라 기록이 없다)
-  - ⚠️ 앱-앱 로그인(`POST /sso/social-login`)은 화면을 띄울 자리가 없어 **관문을 타지 않는다** — 그 서비스 앱이 자기 화면에서 고지한다
+- **문서 합치기(`mergedInto`)**: `index.json` 문서에 `"mergedInto": { "service", "document", "since" }` 를 적으면
+  `since`(KST)부터 그 문서의 현행판은 대상 문서다 — 주소(`/legal/<서비스>/<문서>`, 서비스들이 쓰는 조회 API)는 그대로 두고
+  본문만 대상 것이 나간다. `?version=` 을 주면 합쳐지기 전의 지난 판이 계속 열린다. 목록 응답의 `mergedInto`/`merged` 로
+  화면이 «○월 ○일부터 통합 방침 적용»을 그린다. 대상이 없거나 대상도 합쳐지는 문서면(연쇄) 부팅에서 멈춘다.
+  서비스별 개인정보처리방침 4개(자사몰·햅삐·주차050·에케봇)가 2027-01-22 부터 `platform/privacy` 통합본으로 합쳐진다.
+  통합본은 서비스를 나열하지 않는다(서비스가 늘어도 그대로 적용되게) — 새 처리 항목·위탁이 생기면 통합본의 새 판에 적는다
+- **수신 동의 관문**: `GET /auth/authorize` 가 코드를 내주기 전에 `marketingPromptFor(userId, clientId)` 를 본다.
+  수신 동의를 받는 서비스(`marketing.label`)인데 아직 답한 적이 없으면 웹 `/consent` 로 보내고, 화면이
+  `POST /legal/marketing`(`method: sso_connect`)으로 답을 적은 뒤 authorize 로 되돌아온다. **한 번 답하면(거절 포함) 다시 뜨지 않는다.**
+  화면은 체크박스 한 줄 + «계속» + 약관·방침 링크 고지뿐이다. `autoGrant` 와 무관하다(그건 정보 제공 범위 동의다)
+  - 수신 동의를 받지 않는 서비스(햅삐플랜 — 자체 가입 화면에서 받는다, 에케봇)와 `index.json` 에 없는 서비스는 관문 없이 지나간다
+  - ⚠️ 앱-앱 로그인(`POST /sso/social-login`)은 화면을 띄울 자리가 없어 **관문을 타지 않는다**
+  - `legal_consents` 테이블(옛 약관 동의 기록)은 엔티티·코드를 지웠지만 **테이블과 데이터는 DB 에 남아 있다**(드롭 미결정)
 - **마케팅 수신 동의(선택)** `marketing_consents`: 서비스별, **덮어쓰지 않고 쌓는 이력**(최근 줄이 현재 상태).
-  `index.json` 의 `marketing.label` 이 있는 서비스만 동의 화면에 체크박스 한 줄(기본 해제, 설명 문단 없음 — 발송 수단까지 이 한 줄에 적는다)이 뜨고, 한 번 답하면(거절 포함) 다시 묻지 않는다.
+  `index.json` 의 `marketing.label` 이 있는 서비스만 받는다(기본 해제, 설명 문단 없음 — 발송 수단까지 이 한 줄에 적는다). 세션 쿠키로만 적는다(SSO 토큰·API 키 불가).
   철회는 웹 `/profile/consents`(`POST /legal/marketing`). 서비스는 `GET /auth/userinfo` 의 `marketingAgreed`(true/false/null) 또는
   서버 인증으로 `GET /sso/marketing-consents`(동의한 ACTIVE 회원 전부) · `GET /sso/members/:id/marketing-consent` 를 읽는다.
   🔴 광고성 메시지는 **보내기 직전에** 여기서 확인한다 — 복사해 둔 값은 철회 뒤에도 남는다.
   ⚠️ 2년 주기 수신 동의 재확인 안내는 아직 없다
 - `AuthModule` ↔ `LegalModule` 은 서로 가져가므로 **양쪽 다 `forwardRef`** 다(관문 ↔ 세션용 `JwtModule`)
-- 검증: `node scripts/verify-legal.mjs`(실제 문서 + 메모리 DB — 조회·번역본·관문·기록·마케팅 이력)
+- 검증: `node scripts/verify-legal.mjs`(실제 문서 + 메모리 DB — 조회·번역본·공통 값·문서 합치기·관문·마케팅 이력)
 
 ## 알림톡 발송 (중복 폭주 방지)
 
