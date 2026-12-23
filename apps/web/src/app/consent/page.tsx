@@ -2,7 +2,8 @@
 
 // 마케팅 수신 동의 화면. 수신 동의를 받는 서비스에 처음 연결할 때 API 의 `/auth/authorize` 가
 // 이리로 보낸다. 답(거절 포함)을 적은 뒤 같은 authorize 주소로 되돌아가면 코드가 나간다.
-// 약관·방침은 동의를 따로 적지 않는다 — 이용하면 적용되므로 링크로 알리기만 한다.
+// 🔴 미리 체크해 두지 않는다 — 광고 수신은 본인이 직접 눌러야 유효한 동의다. 대신 «모두 동의»로 한 번에 켠다.
+// 약관·방침도 같은 모양의 줄로 보여주고 체크해야 넘어가지만, 서버에 적는 것은 수신 동의뿐이다.
 // 🔴 이 화면은 redirect_uri 로 직접 보내지 않는다 — 검증은 authorize 가 한다.
 
 import { Suspense, useEffect, useState } from 'react';
@@ -23,6 +24,43 @@ interface MarketingPrompt {
   label: string;
 }
 
+function ConsentRow({
+  label,
+  checked,
+  onChange,
+  href,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  href?: string;
+}) {
+  return (
+    <div className="flex items-center gap-2.5 text-sm">
+      <label className="flex flex-1 items-center gap-2.5 cursor-pointer">
+        <input
+          type="checkbox"
+          className="size-4 shrink-0 accent-[var(--primary)]"
+          checked={checked}
+          onChange={(e) => onChange(e.target.checked)}
+        />
+        <span>{label}</span>
+      </label>
+      {href && (
+        <a
+          href={href}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={`${label} 보기`}
+          className="shrink-0 text-xs text-muted-foreground underline"
+        >
+          보기
+        </a>
+      )}
+    </div>
+  );
+}
+
 function ConsentForm() {
   const { user, loading: authLoading } = useAuth();
   const router = useRouter();
@@ -31,9 +69,18 @@ function ConsentForm() {
 
   const [clientName, setClientName] = useState('');
   const [marketing, setMarketing] = useState<MarketingPrompt | null>(null);
+  const [termsChecked, setTermsChecked] = useState(false);
+  const [privacyChecked, setPrivacyChecked] = useState(false);
   const [marketingAgreed, setMarketingAgreed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  const allChecked = termsChecked && privacyChecked && marketingAgreed;
+  const toggleAll = (checked: boolean) => {
+    setTermsChecked(checked);
+    setPrivacyChecked(checked);
+    setMarketingAgreed(checked);
+  };
 
   const proceed = () => {
     const dest = resolvePostAuthDestination(
@@ -121,7 +168,7 @@ function ConsentForm() {
       <Card className="w-full max-w-sm">
         <CardHeader className="text-center">
           <CardTitle className="text-2xl">{serviceLabel} 시작하기</CardTitle>
-          <CardDescription>혜택·이벤트 안내를 받을지 선택해주세요.</CardDescription>
+          <CardDescription>약관과 수신 설정을 확인해주세요.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
           {error && (
@@ -132,36 +179,40 @@ function ConsentForm() {
 
           {marketing && (
             <>
-              <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  className="size-4 shrink-0 accent-[var(--primary)]"
-                  checked={marketingAgreed}
-                  onChange={(e) => setMarketingAgreed(e.target.checked)}
+              <div className="space-y-3">
+                <div className="border-b pb-3 font-medium">
+                  <ConsentRow
+                    label="모두 동의 (선택 항목 포함)"
+                    checked={allChecked}
+                    onChange={toggleAll}
+                  />
+                </div>
+                <ConsentRow
+                  label="(필수) 이용약관"
+                  checked={termsChecked}
+                  onChange={setTermsChecked}
+                  href="/terms"
                 />
-                <span>(선택) {marketing.label}</span>
-              </label>
+                <ConsentRow
+                  label="(필수) 개인정보처리방침"
+                  checked={privacyChecked}
+                  onChange={setPrivacyChecked}
+                  href={`/legal/${marketing.service}/privacy`}
+                />
+                <ConsentRow
+                  label={`(선택) ${marketing.label}`}
+                  checked={marketingAgreed}
+                  onChange={setMarketingAgreed}
+                />
+              </div>
 
-              <Button className="w-full" onClick={handleContinue} disabled={submitting}>
+              <Button
+                className="w-full"
+                onClick={handleContinue}
+                disabled={submitting || !termsChecked || !privacyChecked}
+              >
                 {submitting ? '저장 중...' : '계속'}
               </Button>
-
-              <p className="text-xs text-center text-muted-foreground leading-relaxed">
-                서비스를 이용하면{' '}
-                <a href="/terms" target="_blank" rel="noopener noreferrer" className="underline">
-                  이용약관
-                </a>
-                과{' '}
-                <a
-                  href={`/legal/${marketing.service}/privacy`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="underline"
-                >
-                  개인정보처리방침
-                </a>
-                이 적용됩니다.
-              </p>
             </>
           )}
         </CardContent>
