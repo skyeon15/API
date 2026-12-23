@@ -10,10 +10,10 @@ interface DocumentDefinition {
   /** `agree` 동의가 필요한 문서 · `notice` 고지 대상(개인정보처리방침) */
   kind: LegalDocumentKind;
   /**
-   * 이 시행일 이후 판에 동의한 기록이 있어야 한다. 비우면 어느 판이든 한 번 동의했으면 된다.
-   * 이용자에게 불리한 개정을 낼 때만 그 판의 시행일로 올린다 — 그때 기존 회원에게 동의 화면이 다시 뜬다.
+   * 이 문서가 `since`(시행일)부터 다른 문서로 합쳐진다. 그날부터 이 문서의 현행판은 그 문서의 현행판이다.
+   * 지난 판은 `version` 을 주면 계속 열린다 — 주소와 과거 본문을 잃지 않으려고 문서를 지우지 않고 이렇게 넘긴다.
    */
-  requiredSince?: string;
+  mergedInto?: { service: string; document: string; since: string };
 }
 
 interface ServiceDefinition {
@@ -22,8 +22,8 @@ interface ServiceDefinition {
   operator: string;
   url?: string;
   /**
-   * `platform`(기본) 이면 통합 로그인이 서비스 첫 연결 때 동의 화면을 띄우고 기록한다.
-   * `service` 는 그 서비스가 자기 화면에서 동의를 받고 기록하는 경우다 — 여기서는 문서만 공개하고 묻지 않는다.
+   * `platform`(기본) 이면 통합 로그인이 서비스 첫 연결 때 마케팅 수신 동의를 묻고 기록한다.
+   * `service` 는 그 서비스가 자기 화면에서 받는 경우다 — 여기서는 문서만 공개하고 묻지 않는다.
    */
   consentAt?: 'platform' | 'service';
   /**
@@ -43,6 +43,15 @@ interface LoadedService extends Omit<ServiceDefinition, 'documents'> {
   documents: LoadedDocument[];
 }
 
+/** 여러 문서가 같이 쓰는 값(회사명·대표·주소·보호책임자·구제기관). `since` 부터 그 값이다 */
+interface CommonEntry {
+  since: string;
+  values: Record<string, string>;
+}
+
+// 본문의 `{{company.name}}` 같은 자리. 값은 `legal/common.json` 에 있다
+const COMMON_TOKEN = /\{\{([\w.]+)\}\}/g;
+
 // `<시행일>.md` 가 한국어 원본, `<시행일>.<언어>.md` 는 번역본이다
 const VERSION_FILE = /^(\d{4}-\d{2}-\d{2})(?:\.([a-z]{2}))?\.md$/;
 
@@ -51,19 +60,26 @@ const VERSION_FILE = /^(\d{4}-\d{2}-\d{2})(?:\.([a-z]{2}))?\.md$/;
  * 본문은 `legal/<서비스>/<문서>/<시행일>.md` 다. 파일 이름이 곧 판 번호다.
  *
  * 문서를 고칠 때는 기존 파일을 덮어쓰지 않고 새 시행일 파일을 추가한다 —
- * 동의 기록이 판 번호로 본문을 가리키므로, 덮어쓰면 «그때 동의한 내용»을 잃는다.
+ * 덮어쓰면 «그때 시행되던 내용»을 잃는다(분쟁 때 가입 시점의 판을 내놓을 수 없다).
  * 시행일이 미래인 파일은 예고판으로 함께 공개되고 그날부터 현행이 된다.
- * 번역본(`<시행일>.en.md`)은 참고용이고, 판 번호와 동의 기록은 한국어 원본 기준이다.
+ * 번역본(`<시행일>.en.md`)은 참고용이고, 판 번호는 한국어 원본 기준이다.
  */
 @Injectable()
 export class LegalDocumentsService implements OnModuleInit {
   private services: LoadedService[] = [];
+  /** `since` 오름차순 */
+  private common: CommonEntry[] = [];
 
   // 🔴 `public` 과 같은 규칙이다(app.module 의 ServeStaticModule) — 개발은 apps/api,
   //    운영 이미지는 /app 이 cwd 라 Dockerfile 이 legal 을 /app/legal 로 복사한다.
   private readonly root = join(process.cwd(), 'legal');
 
   async onModuleInit() {
+    const common = JSON.parse(
+      await readFile(join(this.root, 'common.json'), 'utf8'),
+    ) as { history: CommonEntry[] };
+    this.common = [...common.history].sort((a, b) => a.since.localeCompare(b.since));
+
     const index = JSON.parse(
       await readFile(join(this.root, 'index.json'), 'utf8'),
     ) as { services: ServiceDefinition[] };
@@ -76,6 +92,50 @@ export class LegalDocumentsService implements OnModuleInit {
         ),
       })),
     );
+
+    // 합쳐질 문서는 실제로 있어야 하고, 그 문서가 또 다른 곳으로 합쳐지면 안 된다(한 번에 끝나게)
+    for (const service of this.services) {
+      for (const doc of service.documents) {
+        if (!doc.mergedInto) continue;
+        const target = this.services
+          .find((s) => s.id === doc.mergedInto!.service)
+          ?.documents.find((d) => d.id === doc.mergedInto!.document);
+        if (!target || target.mergedInto) {
+          throw new Error(`합쳐질 문서가 올바르지 않습니다: ${service.id}/${doc.id}`);
+        }
+      }
+    }
+
+    // 본문이 가리키는 공통 값이 어느 시기에든 빠져 있으면 부팅에서 멈춘다 — `{{…}}` 가 그대로 나가면 안 된다
+    for (const service of this.services) {
+      for (const doc of service.documents) {
+        for (const v of doc.versions) {
+          for (const [, key] of v.markdown.matchAll(COMMON_TOKEN)) {
+            const missing = this.common.find((entry) => !(key in entry.values));
+            if (missing || this.common.length === 0) {
+              throw new Error(
+                `공통 값 ${key} 이 없습니다: ${service.id}/${doc.id}/${v.version}`,
+              );
+            }
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * 공통 값을 채운 본문. 값이 바뀌어도 지난 판은 그 판이 현행이던 마지막 날의 값으로 남는다 —
+   * 현행판·예고판은 오늘 값, 지난 판은 다음 판 시행 전날의 값이다.
+   */
+  private fillCommon(doc: LoadedDocument, version: string, markdown: string) {
+    const today = this.today();
+    const next = doc.versions.find((v) => v.version > version)?.version;
+    const entry =
+      (next && next <= today
+        ? this.common.filter((e) => e.since < next)
+        : this.common.filter((e) => e.since <= today)
+      ).pop() ?? this.common[0];
+    return markdown.replace(COMMON_TOKEN, (_, key: string) => entry.values[key]);
   }
 
   private async loadDocument(
@@ -125,12 +185,20 @@ export class LegalDocumentsService implements OnModuleInit {
     return { service, doc };
   }
 
+  /** 오늘 기준으로 이미 다른 문서로 합쳐졌으면 그 문서 */
+  private mergedTarget(doc: LoadedDocument) {
+    return doc.mergedInto && doc.mergedInto.since <= this.today() ? doc.mergedInto : null;
+  }
+
   private summarize(doc: LoadedDocument) {
     const current = this.currentOf(doc);
     return {
       id: doc.id,
       title: doc.title,
       kind: doc.kind,
+      // 합쳐질 예정이거나 이미 합쳐진 문서. `merged` 가 true 면 현행 본문은 그 문서다
+      mergedInto: doc.mergedInto ?? null,
+      merged: !!this.mergedTarget(doc),
       currentVersion: current.version,
       // 최신순. 현행보다 뒤의 판은 예고판이다
       versions: doc.versions
@@ -161,6 +229,12 @@ export class LegalDocumentsService implements OnModuleInit {
 
   get(serviceId: string, documentId: string, version?: string, locale?: string) {
     const { service, doc } = this.findDocument(serviceId, documentId);
+    // 합쳐진 뒤의 현행판은 합쳐진 문서다 — 서비스는 자기 주소를 그대로 부르면 된다.
+    // 응답의 `service`·`id` 가 실제 문서를 가리키므로 화면은 그 주소로 옮겨 갈 수 있다.
+    const merged = this.mergedTarget(doc);
+    if (merged && !version) {
+      return this.get(merged.service, merged.document, undefined, locale);
+    }
     const current = this.currentOf(doc);
     const found = version
       ? doc.versions.find((v) => v.version === version)
@@ -173,40 +247,11 @@ export class LegalDocumentsService implements OnModuleInit {
       // 번역본이 없는 언어는 한국어 원본을 준다
       locale: locale && found.translations[locale] ? locale : 'ko',
       locales: ['ko', ...Object.keys(found.translations)],
-      markdown: (locale && found.translations[locale]) || found.markdown,
+      // 번역본은 값을 그대로 적어 둔다(공통 값은 한국어 표기다)
+      markdown:
+        (locale && found.translations[locale]) ||
+        this.fillCommon(doc, found.version, found.markdown),
     };
-  }
-
-  /**
-   * 동의를 기록해도 되는 판인지 확인하고 문서 종류를 돌려준다.
-   * 현행판과 예고판만 받는다 — 지난 판에 새로 동의하는 것은 화면이 낡았다는 뜻이다.
-   */
-  assertConsentable(serviceId: string, documentId: string, version: string) {
-    const { doc } = this.findDocument(serviceId, documentId);
-    const current = this.currentOf(doc);
-    const known = doc.versions.some((v) => v.version === version);
-    if (!known || version < current.version) {
-      throw new NotFoundException('동의할 수 없는 문서 판입니다. 새로 고친 뒤 다시 시도해 주세요.');
-    }
-    return doc.kind;
-  }
-
-  /**
-   * 통합 로그인이 동의를 받아야 하는 그 서비스의 현행 문서들.
-   * 목록에 없는 서비스와 자기 화면에서 동의를 받는 서비스(`consentAt: service`)는 빈 배열이다.
-   */
-  currentDocuments(serviceId: string) {
-    const service = this.services.find((s) => s.id === serviceId);
-    if (!service || service.consentAt === 'service') return [];
-    return service.documents.map((doc) => ({
-      service: serviceId,
-      serviceName: service.name,
-      document: doc.id,
-      title: doc.title,
-      kind: doc.kind,
-      version: this.currentOf(doc).version,
-      requiredSince: doc.requiredSince ?? doc.versions[0].version,
-    }));
   }
 
   /** 마케팅 수신 동의를 받는 서비스면 그 문구 */

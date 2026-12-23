@@ -1,0 +1,15 @@
+{
+  "history": [
+    {
+      "since": "2026-05-16",
+      "values": {
+        "company.name": "파란대나무숲(주)",
+        "company.ceo": "신광현",
+        "company.address": "서울특별시 금천구 가산로9길 66, 712호",
+        "privacyOfficer.name": "신광현",
+        "privacyOfficer.email": "hello@bbforest.net",
+        "remedyAgencies": "- 개인정보보호위원회 (privacy.go.kr / 국번없이 182)\n- 개인정보침해신고센터 (privacy.kisa.or.kr / 국번없이 118)\n- 대검찰청 사이버수사과 (spo.go.kr / 국번없이 1301)\n- 경찰청 사이버수사국 (ecrm.cyber.go.kr / 국번없이 182)"
+      }
+    }
+  ]
+}

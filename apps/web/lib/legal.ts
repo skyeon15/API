@@ -11,6 +11,9 @@ export interface LegalDocumentSummary {
   kind: 'agree' | 'notice';
   currentVersion: string;
   versions: { version: string; status: LegalVersionStatus }[];
+  /** 다른 문서로 합쳐질 예정이거나 이미 합쳐진 문서. `merged` 가 true 면 현행 본문은 그 문서다 */
+  mergedInto: { service: string; document: string; since: string } | null;
+  merged: boolean;
 }
 
 export interface LegalService {

@@ -42,7 +42,18 @@ export default async function LegalHubPage() {
                         {doc.title}
                       </Link>
                       <span className="text-sm text-muted-foreground">
-                        {formatLegalDate(doc.currentVersion)} 시행
+                        {doc.merged ? '통합 방침 적용' : `${formatLegalDate(doc.currentVersion)} 시행`}
+                        {doc.mergedInto && !doc.merged && (
+                          <>
+                            {' · '}
+                            <Link
+                              href={`/legal/${doc.mergedInto.service}/${doc.mergedInto.document}?version=${doc.mergedInto.since}`}
+                              className="underline"
+                            >
+                              {formatLegalDate(doc.mergedInto.since)}부터 통합 방침 적용
+                            </Link>
+                          </>
+                        )}
                         {upcoming && (
                           <>
                             {' · '}

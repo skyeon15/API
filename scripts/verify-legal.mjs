@@ -1,4 +1,4 @@
-// 약관 조회, 동의 기록, 마케팅 수신 동의, authorize 의 동의 관문을 실제 HTTP 로 확인한다.
+// 약관 조회, 문서 합치기, 마케팅 수신 동의, authorize 의 수신 동의 관문을 실제 HTTP 로 확인한다.
 // 문서는 저장소의 apps/api/legal 을 그대로 읽고, DB 는 메모리 대역이다(네트워크·DB 없음).
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
@@ -34,33 +34,11 @@ try {
   const { LegalController } = await compiled('legal/legal.controller.js');
   const { LegalDocumentsService } = await compiled('legal/legal-documents.service.js');
   const { LegalConsentsService } = await compiled('legal/legal-consents.service.js');
-  const { LegalConsent } = await compiled('legal/entities/legal-consent.entity.js');
   const { MarketingConsent } = await compiled('legal/entities/marketing-consent.entity.js');
   const { CONFIG } = await compiled('common/constants.js');
   CONFIG.WEB_URL = 'https://platform.example';
 
   const matches = (row, where) => Object.entries(where).every(([k, v]) => row[k] === v);
-  const consentRows = [];
-  const consentRepo = {
-    find: async ({ where }) => consentRows.filter((r) => matches(r, where)),
-    createQueryBuilder: () => {
-      let values = [];
-      const qb = {
-        insert: () => qb,
-        values: (rows) => ((values = rows), qb),
-        orIgnore: () => qb,
-        execute: async () => {
-          for (const row of values) {
-            const { userId, service, document, version } = row;
-            if (!consentRows.some((r) => matches(r, { userId, service, document, version }))) {
-              consentRows.push({ ...row, createdAt: new Date() });
-            }
-          }
-        },
-      };
-      return qb;
-    },
-  };
   const marketingRows = [];
   let tick = 0;
   const newestFirst = (rows) => [...rows].sort((a, b) => b.createdAt - a.createdAt);
@@ -81,7 +59,6 @@ try {
     providers: [
       LegalDocumentsService,
       LegalConsentsService,
-      { provide: getRepositoryToken(LegalConsent), useValue: consentRepo },
       { provide: getRepositoryToken(MarketingConsent), useValue: marketingRepo },
       { provide: getRepositoryToken(OauthClient), useValue: {} },
       { provide: AuthService, useValue: { authorize: async () => 'issued-code' } },
@@ -107,8 +84,18 @@ try {
       assert.equal(res.body.version, doc.currentVersion);
       assert.ok(res.body.markdown.length > 100, `${service.id}/${doc.id} 본문`);
       assert.ok(!/email-protection|\[object Object\]/.test(res.body.markdown));
+      // 공통 값(legal/common.json)이 채워져 나간다 — 지난 판·예고판도 `{{…}}` 가 남으면 안 된다
+      for (const { version } of doc.versions) {
+        const past = await http
+          .get(`/legal/documents/${service.id}/${doc.id}?version=${version}`)
+          .expect(200);
+        assert.ok(!past.body.markdown.includes('{{'), `${service.id}/${doc.id}/${version} 공통 값`);
+      }
     }
   }
+  const platformPrivacy = await http.get('/legal/documents/platform/privacy').expect(200);
+  assert.match(platformPrivacy.body.markdown, /^파란대나무숲\(주\)/);
+  assert.match(platformPrivacy.body.markdown, /개인정보침해신고센터/);
   const en = await http.get('/legal/documents/bbforest-shop/privacy?locale=en').expect(200);
   assert.equal(en.body.locale, 'en');
   assert.match(en.body.markdown, /Personal Information Protection Act/);
@@ -137,65 +124,38 @@ try {
   await http.get('/legal/consents').expect(401);
   await http.get('/legal/consents').set('Cookie', ssoToken).expect(401);
 
+  // 약관·방침 동의는 적지 않는다 — 관문이 묻는 것은 마케팅 수신 동의 한 가지다
   const before = await http.get('/legal/consents?service=park050').set('Cookie', session).expect(200);
-  assert.deepEqual(
-    before.body.pending.map((d) => `${d.service}/${d.document}`).sort(),
-    ['park050/privacy', 'platform/privacy', 'platform/terms'],
-  );
+  assert.equal(before.body.pending, undefined);
   assert.equal(before.body.marketingPrompt.service, 'park050');
+  assert.deepEqual(before.body.marketing, []);
+  await http.post('/legal/consents').set('Cookie', session).send({}).expect(404);
 
-  const toDocs = (pending) => pending.map((d) => ({ service: d.service, id: d.document, version: d.version }));
-  await http.post('/legal/consents').set('Cookie', ssoToken)
-    .send({ method: 'sso_connect', documents: toDocs(before.body.pending) }).expect(401);
-  await http.post('/legal/consents').set('Cookie', session)
-    .send({ method: 'nope', documents: toDocs(before.body.pending) }).expect(400);
-  await http.post('/legal/consents').set('Cookie', session)
-    .send({ method: 'sso_connect', documents: [{ service: 'platform', id: 'terms', version: '1999-01-01' }] })
-    .expect(404);
-  assert.equal(consentRows.length, 0, '거절된 요청은 아무것도 적지 않는다');
-
-  await http.post('/legal/consents').set('Cookie', session).set('User-Agent', 'verify-agent')
-    .send({
-      method: 'sso_connect',
-      documents: toDocs(before.body.pending),
-      marketing: { service: 'park050', agreed: true },
-    }).expect(201);
-  assert.equal(consentRows.length, 3);
-  assert.ok(consentRows.every((r) => r.userId === 'user-1' && r.method === 'sso_connect' && r.userAgent === 'verify-agent'));
-  assert.equal(consentRows.find((r) => r.document === 'terms').kind, 'agree');
-  assert.equal(consentRows.find((r) => r.service === 'park050').kind, 'notice');
-
-  // 같은 판을 다시 보내도 처음 기록이 그대로다
-  await http.post('/legal/consents').set('Cookie', session)
-    .send({ method: 'sso_connect', documents: toDocs(before.body.pending) }).expect(201);
-  assert.equal(consentRows.length, 3);
+  await http.post('/legal/marketing').set('Cookie', session)
+    .send({ service: 'park050', agreed: true, method: 'nope' }).expect(400);
+  assert.equal(marketingRows.length, 0, '거절된 요청은 아무것도 적지 않는다');
+  await http.post('/legal/marketing').set('Cookie', session).set('User-Agent', 'verify-agent')
+    .send({ service: 'park050', agreed: true, method: 'sso_connect' }).expect(201);
+  assert.equal(marketingRows.length, 1);
+  assert.equal(marketingRows[0].userAgent, 'verify-agent');
 
   const passed = await authorize('park050', session).expect(302);
   assert.equal(passed.headers.location, 'https://svc.example/cb?code=issued-code&state=st4te');
 
-  // 다른 서비스에 처음 가면 그 서비스 문서만 다시 받는다
-  const shop = await http.get('/legal/consents?service=bbforest-shop').set('Cookie', session).expect(200);
-  assert.deepEqual(shop.body.pending.map((d) => `${d.service}/${d.document}`), ['bbforest-shop/privacy']);
+  // 수신 동의를 받는 다른 서비스에 처음 가면 그 서비스 것만 다시 묻는다
   assert.match((await authorize('bbforest-shop', session).expect(302)).headers.location, /\/consent\?/);
 
-  // 자기 화면에서 동의를 받는 서비스와 목록에 없는 서비스는 묻지 않는다
-  for (const clientId of ['hapbbi', 'ririring']) {
-    const res = await authorize(clientId, session).expect(302);
+  // 수신 동의를 받지 않는 서비스와 목록에 없는 서비스는 처음 온 회원도 그대로 지나간다
+  const other = `access_token=${jwt.sign({ sub: 'user-2' })}`;
+  for (const clientId of ['hapbbi', 'eke-bot', 'ririring']) {
+    const res = await authorize(clientId, other).expect(302);
     assert.match(res.headers.location, /^https:\/\/svc\.example\/cb\?code=/, clientId);
   }
-  // …플랫폼 문서에 동의한 적 없는 회원은 그런 서비스라도 플랫폼 문서를 먼저 받는다
-  const other = `access_token=${jwt.sign({ sub: 'user-2' })}`;
-  assert.match((await authorize('hapbbi', other).expect(302)).headers.location, /\/consent\?/);
-  const otherPending = await http.get('/legal/consents?service=hapbbi').set('Cookie', other).expect(200);
-  assert.deepEqual(
-    otherPending.body.pending.map((d) => `${d.service}/${d.document}`).sort(),
-    ['platform/privacy', 'platform/terms'],
-  );
-  assert.equal(otherPending.body.marketingPrompt, null);
+  const otherState = await http.get('/legal/consents?service=hapbbi').set('Cookie', other).expect(200);
+  assert.equal(otherState.body.marketingPrompt, null);
 
   // ── 마케팅 수신 동의 ───────────────────────────────────────────────
   const after = await http.get('/legal/consents?service=park050').set('Cookie', session).expect(200);
-  assert.equal(after.body.pending.length, 0);
   assert.equal(after.body.marketingPrompt, null, '이미 답한 수신 동의는 다시 묻지 않는다');
   assert.deepEqual(after.body.marketing.map((m) => [m.service, m.agreed]), [['park050', true]]);
 
@@ -210,6 +170,41 @@ try {
     .send({ service: 'hapbbi', agreed: true }).expect(400);
   await http.post('/legal/marketing').set('Cookie', ssoToken)
     .send({ service: 'park050', agreed: true }).expect(401);
+
+  // ── 문서 합치기(mergedInto) ────────────────────────────────────────
+  const docs = module.get(LegalDocumentsService);
+  const summaryOf = async (serviceId, docId) =>
+    (await http.get('/legal/documents').expect(200)).body.services
+      .find((s) => s.id === serviceId).documents.find((d) => d.id === docId);
+  const mergeAt = (await summaryOf('park050', 'privacy')).mergedInto;
+  assert.deepEqual(
+    { service: mergeAt.service, document: mergeAt.document },
+    { service: 'platform', document: 'privacy' },
+  );
+  const realToday = docs.today.bind(docs);
+  const dayBefore = new Date(new Date(`${mergeAt.since}T00:00:00Z`).getTime() - 86400000)
+    .toISOString().slice(0, 10);
+  try {
+    // 통합 전날: 서비스 문서가 아직 제 본문이다
+    docs.today = () => dayBefore;
+    assert.equal((await summaryOf('park050', 'privacy')).merged, false);
+    const own = await http.get('/legal/documents/park050/privacy').expect(200);
+    assert.equal(own.body.service.id, 'park050');
+    // 통합 시행일: 서비스 문서의 현행판이 통합본이고, 지난 판은 판 번호로 계속 열린다
+    docs.today = () => mergeAt.since;
+    assert.equal((await summaryOf('park050', 'privacy')).merged, true);
+    const unified = await http.get('/legal/documents/platform/privacy').expect(200);
+    assert.equal(unified.body.version, mergeAt.since);
+    for (const serviceId of ['park050', 'bbforest-shop', 'hapbbi', 'eke-bot']) {
+      const res = await http.get(`/legal/documents/${serviceId}/privacy`).expect(200);
+      assert.equal(res.body.service.id, 'platform', serviceId);
+      assert.equal(res.body.markdown, unified.body.markdown, serviceId);
+    }
+    const old = await http.get(`/legal/documents/park050/privacy?version=${own.body.version}`).expect(200);
+    assert.equal(old.body.markdown, own.body.markdown);
+  } finally {
+    docs.today = realToday;
+  }
 
   console.log('verify-legal: ok');
 } finally {
