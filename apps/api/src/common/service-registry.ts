@@ -10,3 +10,7 @@ export const SERVICE_REGISTRY = [
 ] as const;
 
 export type ServiceValue = (typeof SERVICE_REGISTRY)[number]['value'];
+
+export function isServiceValue(value: unknown): value is ServiceValue {
+  return SERVICE_REGISTRY.some((service) => service.value === value);
+}

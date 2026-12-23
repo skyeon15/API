@@ -15,7 +15,8 @@ import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { MailProviderModule } from '../mail/mail-provider.module.js';
 import { LegalModule } from '../legal/legal.module.js';
 import { User } from '../users/entities/user.entity.js';
-import { ApiKey } from '../admin/entities/api-key.entity.js';
+import { ApiServiceGrant } from '../admin/entities/api-service-grant.entity.js';
+import { ApiGrantsController } from '../admin/api-grants.controller.js';
 import { RefreshToken } from './entities/refresh-token.entity.js';
 import { UserSocialAccount } from './entities/user-social-account.entity.js';
 import { OauthClient } from './entities/oauth-client.entity.js';
@@ -33,7 +34,7 @@ import { OauthClientAccess } from './entities/oauth-client-access.entity.js';
       OauthGrant,
       OauthClientAdmin,
       OauthClientAccess,
-      ApiKey, // ApiKeyOrSessionGuard(SSO 관리 API)용
+      ApiServiceGrant, // 회원별 API 이용 권한 관리(api-grants)
     ]),
     JwtModule.registerAsync({
       useFactory: () => ({
@@ -55,6 +56,7 @@ import { OauthClientAccess } from './entities/oauth-client-access.entity.js';
     AuthController,
     EmailAuthController,
     SsoAdminController,
+    ApiGrantsController,
     SsoMembersController,
     SsoSocialLoginController,
     OidcDiscoveryController,

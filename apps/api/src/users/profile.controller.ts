@@ -12,6 +12,7 @@ import {
   Req,
   Query,
   BadRequestException,
+  ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -22,8 +23,11 @@ import { PayappSeller } from './entities/payapp-seller.entity.js';
 import { PaymentTransaction } from './entities/payment-transaction.entity.js';
 import { CashReceipt } from './entities/cash-receipt.entity.js';
 import { ApiKey } from '../admin/entities/api-key.entity.js';
+import { ApiServiceGrant } from '../admin/entities/api-service-grant.entity.js';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard.js';
 import { ApiKeyOrSessionGuard } from '../common/guards/api-key-or-session.guard.js';
+import { MemberSession } from '../common/decorators/member-session.decorator.js';
+import { isServiceValue } from '../common/service-registry.js';
 import { Service } from '../common/decorators/service.decorator.js';
 import {
   ApiBody,
@@ -82,6 +86,8 @@ export class ProfileController {
     private readonly receiptRepo: Repository<CashReceipt>,
     @InjectRepository(ApiKey)
     private readonly apiKeyRepo: Repository<ApiKey>,
+    @InjectRepository(ApiServiceGrant)
+    private readonly grantRepo: Repository<ApiServiceGrant>,
     private readonly paymentService: PaymentService,
     private readonly stripeService: StripeService,
   ) {}
@@ -94,6 +100,7 @@ export class ProfileController {
 
 
   @Get('me')
+  @MemberSession()
   @UseGuards(JwtAuthGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({ summary: '내 정보 상세 조회' })
@@ -105,6 +112,7 @@ export class ProfileController {
   }
 
   @Patch('me')
+  @MemberSession()
   @UseGuards(JwtAuthGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({ summary: '내 정보 수정' })
@@ -126,7 +134,18 @@ export class ProfileController {
 
   // ── API Key Management ──────────────────────────────────────────────────
 
+  /** 관리자가 나에게 열어 준 API. 키에는 이 안의 것만 켤 수 있다. */
+  @Get('api-services')
+  @MemberSession()
+  @UseGuards(JwtAuthGuard)
+  @ApiExcludeEndpoint()
+  async getApiServices(@Req() req: any): Promise<string[]> {
+    const rows = await this.grantRepo.findBy({ userId: this.getUserId(req) });
+    return rows.map((row) => row.service);
+  }
+
   @Get('api-keys')
+  @MemberSession()
   @UseGuards(JwtAuthGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({ summary: '내 API 키 목록' })
@@ -136,6 +155,7 @@ export class ProfileController {
   }
 
   @Post('api-keys')
+  @MemberSession()
   @UseGuards(JwtAuthGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({ summary: 'API 키 생성' })
@@ -153,6 +173,7 @@ export class ProfileController {
   }
 
   @Patch('api-keys/:id')
+  @MemberSession()
   @UseGuards(JwtAuthGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({ summary: 'API 키 수정' })
@@ -169,12 +190,25 @@ export class ProfileController {
     if (typeof dto?.name === 'string') apiKey.name = dto.name;
     if (typeof dto?.isActive === 'boolean') apiKey.isActive = dto.isActive;
     if (Array.isArray(dto?.allowedServices)) {
-      apiKey.allowedServices = dto.allowedServices;
+      const next: unknown[] = [...new Set(dto.allowedServices)];
+      if (!next.every(isServiceValue)) {
+        throw new BadRequestException('서비스 목록이 올바르지 않습니다.');
+      }
+      // 새로 켜는 것만 본다. 권한이 거둬진 서비스가 키에 남아 있어도 가드가 막고, 끄는 것은 언제나 된다.
+      const granted = await this.getApiServices(req);
+      const denied = next.filter(
+        (service) => !granted.includes(service) && !apiKey.allowedServices?.includes(service),
+      );
+      if (denied.length) {
+        throw new ForbiddenException('관리자가 열어 준 API만 켤 수 있습니다.');
+      }
+      apiKey.allowedServices = next;
     }
     return this.apiKeyRepo.save(apiKey);
   }
 
   @Delete('api-keys/:id')
+  @MemberSession()
   @UseGuards(JwtAuthGuard)
   @ApiExcludeEndpoint()
   @ApiOperation({ summary: 'API 키 삭제' })
@@ -245,6 +279,7 @@ export class ProfileController {
   // ── Payment Registration ────────────────────────────────────────────────
 
   @Get('payments')
+  @MemberSession()
   @ApiOperation({ summary: '내 결제 수단 목록' })
   async getPayments(@Req() req: any) {
     const userId = this.getUserId(req);
@@ -272,6 +307,7 @@ export class ProfileController {
   }
 
   @Patch('payments/:id')
+  @MemberSession()
   @ApiOperation({ summary: '결제 수단 정보 수정' })
   async updatePayment(
     @Req() req: any,
@@ -288,6 +324,7 @@ export class ProfileController {
   }
 
   @Delete('payments/:id')
+  @MemberSession()
   @ApiOperation({ summary: '결제 수단 삭제' })
   async deletePayment(@Req() req: any, @Param('id') id: string) {
     const userId = this.getUserId(req);
@@ -314,6 +351,7 @@ export class ProfileController {
   // ── Payment Transactions ────────────────────────────────────────────────
 
   @Get('payments/transactions')
+  @MemberSession()
   @ApiOperation({ summary: '내 결제 내역 조회' })
   @ApiQuery({
     name: 'externalOrderId',
@@ -436,6 +474,7 @@ export class ProfileController {
   }
 
   @Post('stripe/setup-intent')
+  @MemberSession()
   @ApiOperation({ summary: 'Stripe 카드 저장용 SetupIntent 발급' })
   async createStripeSetupIntent(@Req() req: any) {
     const user = await this.requireUser(req);
@@ -443,6 +482,7 @@ export class ProfileController {
   }
 
   @Post('stripe/payment-methods')
+  @MemberSession()
   @ApiOperation({ summary: 'Stripe 카드 저장 확정(SetupIntent 확정 직후)' })
   async registerStripeCard(
     @Req() req: any,

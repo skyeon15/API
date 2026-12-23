@@ -189,8 +189,15 @@ export class AlimtalkController {
     required: false,
     description: '채널 ID로 필터링',
   })
-  getLiveTemplates(@Query('channelId') channelId?: string) {
-    return this.alimtalkService.getLiveTemplates(channelId);
+  getLiveTemplates(
+    @CurrentApiKey() apiKey: ApiKey,
+    @Req() req: Request,
+    @Query('channelId') channelId?: string,
+  ) {
+    return this.alimtalkService.getLiveTemplates(
+      this.ctx(apiKey, req).userId,
+      channelId,
+    );
   }
 
   @Post('templates/sync')

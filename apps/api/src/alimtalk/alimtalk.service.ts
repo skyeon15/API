@@ -25,6 +25,18 @@ import { AlimtalkSendDto } from './dto/alimtalk-send.dto.js';
 import { RedisService } from '../common/redis/redis.service.js';
 import { createHash } from 'node:crypto';
 
+/** 템플릿 수정에서 요청 본문으로 바꿀 수 있는 칸 */
+const TEMPLATE_EDITABLE_FIELDS = [
+  'name',
+  'content',
+  'tplType',
+  'tplAdvert',
+  'tplExtra',
+  'title',
+  'subtitle',
+  'buttons',
+] as const;
+
 @Injectable()
 export class AlimtalkService {
   private readonly logger = new Logger(AlimtalkService.name);
@@ -114,7 +126,9 @@ export class AlimtalkService {
     if (!channel) throw new NotFoundException('채널을 찾을 수 없어요.');
 
     const before = { ...channel };
-    Object.assign(channel, dto);
+    // 🔴 허용한 칸만 옮긴다. 통째로 옮기면 id·senderKey·소유자까지 바뀌어 남의 채널을 덮어쓴다.
+    if (typeof dto?.name === 'string') channel.name = dto.name;
+    if (typeof dto?.isActive === 'boolean') channel.isActive = dto.isActive;
     await this.channelRepo.save(channel);
     await this.auditService.log({
       ...ctx,
@@ -234,9 +248,20 @@ export class AlimtalkService {
     });
   }
 
-  async getLiveTemplates(channelId?: string) {
-    if (!channelId) return this.aligo.getTemplates();
-    const channel = await this.channelRepo.findOneBy({ id: channelId });
+  /** 알리고 계정은 하나라, 본인 채널의 템플릿만 추려서 준다. */
+  async getLiveTemplates(userId?: string, channelId?: string) {
+    if (!channelId) {
+      if (!userId) return this.aligo.getTemplates();
+      const channels = await this.channelRepo.findBy({ createdByUserId: userId });
+      const results = await Promise.all(
+        channels.map((channel) => this.aligo.getTemplates(channel.senderKey)),
+      );
+      return { ...results[0], list: results.flatMap((result) => result.list) };
+    }
+    const channel = await this.channelRepo.findOneBy({
+      id: channelId,
+      ...(userId ? { createdByUserId: userId } : {}),
+    });
     if (!channel) throw new NotFoundException('채널을 찾을 수 없어요.');
     return this.aligo.getTemplates(channel.senderKey);
   }
@@ -403,7 +428,10 @@ export class AlimtalkService {
       buttons: dto.buttons ?? template.buttons ?? undefined,
     });
 
-    Object.assign(template, dto);
+    // 🔴 허용한 칸만 옮긴다(위 updateChannel 과 같은 이유).
+    for (const field of TEMPLATE_EDITABLE_FIELDS) {
+      if (dto[field] !== undefined) (template as any)[field] = dto[field];
+    }
     await this.templateRepo.save(template);
     await this.auditService.log({
       ...ctx,
@@ -438,7 +466,10 @@ export class AlimtalkService {
       if (senderKey) {
         await this.aligo.deleteTemplate(code, senderKey);
       } else if (channelId) {
-        const channel = await this.channelRepo.findOneBy({ id: channelId });
+        const channel = await this.channelRepo.findOneBy({
+          id: channelId,
+          ...(ctx.userId ? { createdByUserId: ctx.userId } : {}),
+        });
         if (!channel) throw new NotFoundException('채널을 찾을 수 없어요.');
         await this.aligo.deleteTemplate(code, channel.senderKey);
       } else {

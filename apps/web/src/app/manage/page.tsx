@@ -27,6 +27,7 @@ import { StripeCardDialog } from './_components/stripe-card-dialog';
 import { StripePaymentDialog } from './_components/stripe-payment-dialog';
 import { StripeChargeDialog } from './_components/stripe-charge-dialog';
 import { SsoClientsSection } from './_components/sso-clients-section';
+import { ApiGrantsSection } from './_components/api-grants-section';
 
 import { CONFIG } from '@/lib/constants';
 const API_BASE = CONFIG.API_BASE;
@@ -172,6 +173,9 @@ export default function ManagePage() {
   const [isIssuingReceipt, setIsIssuingReceipt] = useState(false);
   const [receiptError, setReceiptError] = useState('');
   const [serviceRegistry, setServiceRegistry] = useState<Service[]>([]);
+  // 관리자가 나에게 열어 준 API. 키에는 이 안의 것만 켤 수 있고, 판매자 기능은 «결제»가 있어야 보인다.
+  const [myServices, setMyServices] = useState<string[]>([]);
+  const canUsePayment = myServices.includes('payment');
   const [newKeyName, setNewKeyName] = useState('');
   const [editingKeyId, setEditingKeyId] = useState<number | null>(null);
   const [editingKeyName, setEditingKeyName] = useState('');
@@ -273,18 +277,22 @@ export default function ManagePage() {
 
   const fetchData = async () => {
     try {
-      const [keysRes, payRes, sellRes, txRes, receiptRes] = await Promise.all([
+      const [servicesRes, keysRes, payRes, sellRes, txRes, receiptRes] = await Promise.all([
+        fetch(`${API_BASE}/profile/api-services`, { credentials: 'include' }),
         fetch(`${API_BASE}/profile/api-keys`, { credentials: 'include' }),
         fetch(`${API_BASE}/profile/payments`, { credentials: 'include' }),
         fetch(`${API_BASE}/profile/sellers`, { credentials: 'include' }),
         fetch(`${API_BASE}/profile/payments/transactions`, { credentials: 'include' }),
         fetch(`${API_BASE}/profile/cash-receipts`, { credentials: 'include' }),
       ]);
-      setApiKeys(await keysRes.json());
-      setPayments(await payRes.json());
-      setSellers(await sellRes.json());
-      setTransactions(await txRes.json());
-      setCashReceipts(await receiptRes.json());
+      // 권한이 없는 목록은 403 으로 온다 — 빈 목록으로 다룬다.
+      const list = async (res: Response) => (res.ok ? res.json() : []);
+      setMyServices(await list(servicesRes));
+      setApiKeys(await list(keysRes));
+      setPayments(await list(payRes));
+      setSellers(await list(sellRes));
+      setTransactions(await list(txRes));
+      setCashReceipts(await list(receiptRes));
     } catch (err) {
       console.error(err);
     }
@@ -439,12 +447,13 @@ export default function ManagePage() {
     const prev = apiKeys.find((k) => k.id === id);
     setApiKeys((keys) => keys.map((k) => (k.id === id ? { ...k, ...data } : k)));
     try {
-      await apiFetch(`${API_BASE}/profile/api-keys/${id}`, {
+      const res = await apiFetch(`${API_BASE}/profile/api-keys/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(data),
         credentials: 'include',
       });
+      if (!res.ok) throw new Error();
     } catch {
       if (prev) setApiKeys((keys) => keys.map((k) => (k.id === id ? prev : k)));
       alert('수정 실패');
@@ -796,16 +805,20 @@ export default function ManagePage() {
                   </div>
 
                   <div>
-                    <p className="text-xs text-muted-foreground mb-2">허용된 서비스</p>
+                    <p className="text-xs text-muted-foreground mb-2">
+                      허용된 서비스{' '}
+                      <span className="opacity-70">— 흐린 항목은 관리자 승인이 필요합니다</span>
+                    </p>
                     <div className="flex flex-wrap gap-2">
                       {serviceRegistry.map((service) => {
-                        const active = key.allowedServices?.includes(service.value);
+                        const granted = myServices.includes(service.value);
+                        const active = granted && key.allowedServices?.includes(service.value);
                         return (
                           <Badge
                             key={service.value}
                             variant={active ? 'default' : 'outline'}
-                            className="cursor-pointer"
-                            onClick={() => toggleService(key, service.value)}
+                            className={granted ? 'cursor-pointer' : 'opacity-40'}
+                            onClick={granted ? () => toggleService(key, service.value) : undefined}
                           >
                             {service.label}
                           </Badge>
@@ -840,6 +853,7 @@ export default function ManagePage() {
         </Card>
 
         {/* 페이앱 판매자 관리 */}
+        {canUsePayment && (
         <Card>
           <CardHeader>
             <CardTitle>페이앱 판매자 계정</CardTitle>
@@ -1225,6 +1239,7 @@ export default function ManagePage() {
             </div>
           </CardContent>
         </Card>
+        )}
 
         {/* 결제 수단 */}
         <Card>
@@ -1368,6 +1383,7 @@ export default function ManagePage() {
               </p>
             )}
 
+            {canUsePayment && (
             <div className="pt-2">
               <Dialog open={addPaymentOpen} onOpenChange={setAddPaymentOpen}>
                 <DialogTrigger
@@ -1518,6 +1534,7 @@ export default function ManagePage() {
                 </DialogContent>
               </Dialog>
             </div>
+            )}
 
             <div className="pt-1">
               <StripeCardDialog onSaved={fetchData} />
@@ -1543,7 +1560,7 @@ export default function ManagePage() {
                 failed: '실패',
               };
               const remaining = t.amount - t.cancelledAmount;
-              const canCancel = t.status === 'paid' || t.status === 'partial_cancelled';
+              const canCancel = canUsePayment && (t.status === 'paid' || t.status === 'partial_cancelled');
               return (
                 <div key={t.id} className="p-3 border rounded-lg space-y-1">
                   <div className="flex items-center justify-between gap-2">
@@ -1605,6 +1622,7 @@ export default function ManagePage() {
               </p>
             )}
 
+            {canUsePayment && (
             <div className="pt-2">
               <Dialog open={chargeOpen} onOpenChange={setChargeOpen}>
                 <DialogTrigger
@@ -1722,6 +1740,7 @@ export default function ManagePage() {
                 />
               </div>
             </div>
+            )}
 
             <Dialog open={cancelTxOpen} onOpenChange={setCancelTxOpen}>
               <DialogContent className="max-w-md">
@@ -1777,6 +1796,7 @@ export default function ManagePage() {
         </Card>
 
         {/* 현금영수증 */}
+        {canUsePayment && (
         <Card>
           <CardHeader>
             <CardTitle>현금영수증</CardTitle>
@@ -1972,9 +1992,13 @@ export default function ManagePage() {
             </div>
           </CardContent>
         </Card>
+        )}
 
         {/* SSO 클라이언트 관리 (관리자 전용) */}
         {user.roles?.includes('ADMIN') && <SsoClientsSection />}
+        {user.roles?.includes('ADMIN') && (
+          <ApiGrantsSection services={serviceRegistry} onChanged={fetchData} />
+        )}
       </main>
     </div>
   );

@@ -29,9 +29,7 @@ import { MailService } from './mail.service.js';
 /**
  * 연동 서비스의 메일 발송 창구.
  *
- * 🔴 자격은 **API 키뿐**이다(`ApiKeyGuard`). 세션을 함께 받는 `ApiKeyOrSessionGuard` 는
- *    로그인만 하면 서비스 권한 검사 없이 통과하므로, 여기 쓰면 아무 회원이나
- *    우리 도메인으로 메일을 보낼 수 있게 된다.
+ * 🔴 자격은 **API 키뿐**이다(`ApiKeyGuard`). 서버끼리 부르는 창구라 브라우저 세션은 받지 않는다.
  */
 @ApiTags('메일')
 @ApiBearerAuth('api-key')

@@ -13,6 +13,7 @@ import { PaymentMethod } from './entities/payment-method.entity.js';
 import { PayappSeller } from './entities/payapp-seller.entity.js';
 import { ServiceWebhook } from './entities/service-webhook.entity.js';
 import { ApiKey } from '../admin/entities/api-key.entity.js';
+import { ApiServiceGrant } from '../admin/entities/api-service-grant.entity.js';
 import { RefreshToken } from '../auth/entities/refresh-token.entity.js';
 import { UserSocialAccount } from '../auth/entities/user-social-account.entity.js';
 import { OauthGrant, GrantStatus } from '../auth/entities/oauth-grant.entity.js';
@@ -126,6 +127,7 @@ export class AccountWithdrawalService implements OnModuleInit, OnModuleDestroy {
       await m.update(OauthGrant, { userId }, { status: GrantStatus.REVOKED });
       // 접근 허용은 탈퇴를 막지 않는다(관리자와 다르다). 명단에 «탈퇴한 회원»이 남지 않게 지운다.
       await m.delete(OauthClientAccess, { userId });
+      await m.delete(ApiServiceGrant, { userId });
 
       stripeCustomerId = user.stripeCustomerId;
       await m.update(User, { id: userId }, {

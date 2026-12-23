@@ -15,7 +15,7 @@ import { Repository } from 'typeorm';
 import { randomBytes } from 'crypto';
 import { OauthClient } from './entities/oauth-client.entity.js';
 import { AuthService } from './auth.service.js';
-import { ApiKeyOrSessionGuard } from '../common/guards/api-key-or-session.guard.js';
+import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { RolesGuard } from '../common/guards/roles.guard.js';
 import { Roles } from '../common/decorators/roles.decorator.js';
 import { UserRole } from '../users/entities/user.entity.js';
@@ -42,7 +42,8 @@ const EDITABLE_FIELDS = [
 /** 관리 콘솔(웹) 전용 SSO 클라이언트 관리 API — 외부 연동 문서에는 노출하지 않는다 */
 @ApiExcludeController()
 @Controller('auth/clients')
-@UseGuards(ApiKeyOrSessionGuard, RolesGuard)
+// 🔴 API 키로는 열지 않는다. 응답에 SSO 시크릿이 있어, 관리자 소유 키가 새면 전부 샌다.
+@UseGuards(JwtAuthGuard, RolesGuard)
 @Roles(UserRole.ADMIN)
 export class SsoAdminController {
   constructor(

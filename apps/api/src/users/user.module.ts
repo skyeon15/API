@@ -18,6 +18,7 @@ import { SsoStripeController } from './sso-stripe.controller.js';
 import { ServiceStripeController } from './service-stripe.controller.js';
 import { StripeWebhookController } from './stripe-webhook.controller.js';
 import { ApiKey } from '../admin/entities/api-key.entity.js';
+import { ApiServiceGrant } from '../admin/entities/api-service-grant.entity.js';
 import { OauthClient } from '../auth/entities/oauth-client.entity.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { PaymentService } from './payment.service.js';
@@ -40,6 +41,7 @@ import { WithdrawnUserArchive } from './entities/withdrawn-user-archive.entity.j
       CashReceipt,
       VerificationCode,
       ApiKey,
+      ApiServiceGrant,
       OauthClient,
       WithdrawnUserArchive,
     ]),

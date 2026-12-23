@@ -42,6 +42,7 @@ try {
   const { ServiceWebhookService } = await compiled('users/service-webhook.service.js');
   const { ServiceWebhook } = await compiled('users/entities/service-webhook.entity.js');
   const { ApiKey } = await compiled('admin/entities/api-key.entity.js');
+  const { ApiServiceGrant } = await compiled('admin/entities/api-service-grant.entity.js');
   const { AddMailMessages1794000000000 } = await compiled('migrations/1794000000000-AddMailMessages.js');
   // Importing the module file catches circular-import failures that tsc cannot see.
   await compiled('mail/mail.module.js');
@@ -75,8 +76,10 @@ try {
     { key: 'mail-key', isActive: true, allowedServices: ['mail'], userId: owner },
     { key: 'other-mail-key', isActive: true, allowedServices: ['mail'], userId: other },
     { key: 'alimtalk-key', isActive: true, allowedServices: ['alimtalk'], userId: owner },
+    { key: 'ungranted-key', isActive: true, allowedServices: ['mail'], userId: randomUUID() },
     { key: 'ownerless-key', isActive: true, allowedServices: ['mail'], userId: null },
   ];
+  const grants = [owner, other].flatMap(userId => ['mail', 'alimtalk'].map(service => ({ userId, service })));
   const hooks = [];
   const match = where => row => Object.entries(where).every(([name, value]) => row[name] === value);
   const hookRepo = {
@@ -96,6 +99,7 @@ try {
       { provide: getRepositoryToken(MailMessage), useValue: messages },
       { provide: getRepositoryToken(ServiceWebhook), useValue: hookRepo },
       { provide: getRepositoryToken(ApiKey), useValue: { findOne: async ({ where }) => keys.find(match(where)) ?? null } },
+      { provide: getRepositoryToken(ApiServiceGrant), useValue: { exists: async ({ where }) => grants.some(row => row.userId === where.userId && row.service === where.service) } },
     ],
   }).compile();
   app = module.createNestApplication({ logger: false, rawBody: true });
@@ -136,6 +140,7 @@ try {
   await send(mail, 401, 'unknown-key');
   await send(mail, 403, 'alimtalk-key');
   await send(mail, 403, 'ownerless-key');
+  await send(mail, 403, 'ungranted-key'); // The key enables mail but its owner was never granted it.
   for (const bad of [{ ...mail, to: [] }, { ...mail, text: undefined }, { ...mail, from: 'not-an-address' },
     { ...mail, subject: 'Injected\r\nBcc: x@example.test' }, { ...mail, to: Array(51).fill('a@example.test') },
     { ...mail, headers: { 'X-Test': 'a\nb' } }]) await send(bad, 400);

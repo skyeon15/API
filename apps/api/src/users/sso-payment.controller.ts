@@ -20,6 +20,7 @@ import { OauthClient } from '../auth/entities/oauth-client.entity.js';
 import { ApiKeyOrSessionGuard } from '../common/guards/api-key-or-session.guard.js';
 import { SsoScopeGuard } from '../common/guards/sso-scope.guard.js';
 import { SsoScopes } from '../common/decorators/sso-scope.decorator.js';
+import { MemberSession } from '../common/decorators/member-session.decorator.js';
 import { Service } from '../common/decorators/service.decorator.js';
 import { PayappSeller } from './entities/payapp-seller.entity.js';
 import { PaymentMethod } from './entities/payment-method.entity.js';
@@ -150,6 +151,7 @@ export class SsoPaymentController {
    * 사용자를 이 화면으로 보내기만 한다.
    */
   @Post('methods')
+  @MemberSession()
   @UseGuards(ApiKeyOrSessionGuard)
   @Service('payment')
   @ApiOperation({ summary: '서비스 판매자 계정으로 내 카드 등록' })

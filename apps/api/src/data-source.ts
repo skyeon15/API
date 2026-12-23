@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import { DataSource } from 'typeorm';
 import { ApiKey } from './admin/entities/api-key.entity.js';
+import { ApiServiceGrant } from './admin/entities/api-service-grant.entity.js';
 import { User } from './users/entities/user.entity.js';
 import { PaymentMethod } from './users/entities/payment-method.entity.js';
 import { PaymentMethodUsage } from './users/entities/payment-method-usage.entity.js';
@@ -36,6 +37,7 @@ export const AppDataSource = new DataSource({
   logging: true,
   entities: [
     ApiKey,
+    ApiServiceGrant,
     User,
     PaymentMethod,
     PaymentMethodUsage,

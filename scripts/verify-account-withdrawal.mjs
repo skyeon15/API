@@ -38,7 +38,8 @@ try {
   const compiled = (file) => import(pathToFileURL(path.join(output, file)).href);
 
   const entityFiles = {
-    ApiKey: 'admin/entities/api-key.entity.js', User: 'users/entities/user.entity.js',
+    ApiKey: 'admin/entities/api-key.entity.js',
+    ApiServiceGrant: 'admin/entities/api-service-grant.entity.js', User: 'users/entities/user.entity.js',
     PaymentMethod: 'users/entities/payment-method.entity.js',
     PaymentMethodUsage: 'users/entities/payment-method-usage.entity.js',
     ServiceCustomer: 'users/entities/service-customer.entity.js',
@@ -111,6 +112,9 @@ try {
   // 접근 허용만 받은 회원은 운영 계정이 아니다 — 탈퇴를 막지 않고 허용 행만 지운다.
   await m.insert(E.OauthClientAccess, [
     { userId: ids.plain, clientId: 'store-a' }, { userId: ids.other, clientId: 'store-a' },
+  ]);
+  await m.insert(E.ApiServiceGrant, [
+    { userId: ids.plain, service: 'common' }, { userId: ids.other, service: 'common' },
   ]);
   assert.equal((await m.findOneBy(E.OauthClient, { clientId: 'store-a' })).requireApproval, false);
   await m.insert(E.PaymentMethod, [

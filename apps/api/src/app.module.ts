@@ -22,6 +22,7 @@ import { HealthModule } from './health/health.module.js';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { LoggerModule } from 'nestjs-pino';
 import { ApiKey } from './admin/entities/api-key.entity.js';
+import { ApiServiceGrant } from './admin/entities/api-service-grant.entity.js';
 import { User } from './users/entities/user.entity.js';
 import { PaymentMethod } from './users/entities/payment-method.entity.js';
 import { PaymentMethodUsage } from './users/entities/payment-method-usage.entity.js';
@@ -136,6 +137,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
           database,
           entities: [
             ApiKey,
+            ApiServiceGrant,
             User,
             PaymentMethod,
             PaymentMethodUsage,

@@ -255,7 +255,7 @@ try {
 
   const generalGuard = new ApiKeyOrSessionGuard(new Reflector(), jwt, {
     findOne: async () => null,
-  });
+  }, {});
   const context = (authorization) => ({
     getHandler: () => () => {},
     getClass: () => class {},
