@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { TimeService } from '../common/time.service.js';
 import { RedisService } from '../common/redis/redis.service.js';
 import axios from 'axios';
-import * as cheerio from 'cheerio';
+import { loadHtml } from '../common/utils/html.util.js';
 
 @Injectable()
 export class InfoService implements OnModuleInit {
@@ -110,7 +110,7 @@ export class InfoService implements OnModuleInit {
       const response = await axios.get(
         encodeURI(`https://m.search.naver.com/search.naver?query=${city} 날씨`),
       );
-      const $ = cheerio.load(response.data);
+      const $ = loadHtml(response.data);
 
       const cityName = $('div.title_area > div > span').text();
       const weather = $('span.weather.before_slash').text();
@@ -206,7 +206,7 @@ export class InfoService implements OnModuleInit {
           },
         },
       );
-      const $ = cheerio.load(response.data);
+      const $ = loadHtml(response.data);
 
       const name = $(
         '#ct > section.sc.mcs_common_module.case_normal.color_7._olympic > div > div.sticky_wrap._sticky_wrap > div > div.title_area._title_area > h2 > span.area_text_title > strong',

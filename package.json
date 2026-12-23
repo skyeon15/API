@@ -22,5 +22,15 @@
   "devDependencies": {
     "turbo": "^2.0.0",
     "prettier": "^3.4.2"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "^8.5.35"
+    },
+    "glob": "^15.0.10",
+    "picomatch@4": "^4.0.7",
+    "test-exclude": {
+      "minimatch": "^11.0.22"
+    }
   }
 }

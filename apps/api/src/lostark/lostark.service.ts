@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import { HttpService } from '@nestjs/axios';
 import { TimeService } from '../common/time.service.js';
-import * as cheerio from 'cheerio';
+import { loadHtml } from '../common/utils/html.util.js';
 import { firstValueFrom } from 'rxjs';
 import { z } from 'zod';
 
@@ -53,7 +53,7 @@ export class LostarkService {
         }),
       );
 
-      const $ = cheerio.load(response.data);
+      const $ = loadHtml(response.data);
 
       // 닉네임 요소를 찾아 존재 여부 확인
       const name = $('.profile-character-info__name').text().trim();
