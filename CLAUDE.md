@@ -12,7 +12,20 @@
 
 ## 인증 모델
 
-`/profile/*`는 `ApiKeyOrSessionGuard`: **① Bearer API 키**(admin 발급, `allowedServices` 권한, `req.userId` = 키 소유자) 또는 **② 사용자 JWT/세션쿠키**(`req.userId` = 본인). 모든 결제·자원 접근은 이 userId 기준으로 귀속·권한검사.
+`/profile/*`는 `ApiKeyOrSessionGuard`: **① Bearer API 키**(회원 본인 발급, `req.userId` = 키 소유자) 또는 **② 사용자 JWT/세션쿠키**(`req.userId` = 본인). 모든 결제·자원 접근은 이 userId 기준으로 귀속·권한검사.
+
+### 회원별 API 권한 — `api_service_grants` (2026-12-23)
+
+플랫폼은 로그인(SSO)과 개발자용 API 를 겸한다. **회원이라는 것과 API 를 쓸 수 있다는 것은 다르다** — 예전엔 로그인만 하면 알림톡·판매자·웹훅이 열렸고, 키의 `allowedServices` 를 회원이 스스로 켤 수 있었으며, 구매자가 자기 Stripe 결제를 스스로 환불할 수 있었다. 나중에 일반 회원에게도 API 를 열 계획이라 역할(role)이 아니라 회원별 권한으로 가른다.
+
+- 열리는 조건은 **키에 켜져 있고(`allowedServices`, 회원이 고름) + 회원에게 열려 있을 것(`api_service_grants`, 관리자만 고침)** 둘 다다. 권한을 거두면 이미 발급된 키도 바로 막힌다. 탈퇴·차단된 회원과 소유자 없는 키도 막힌다. 판정은 `common/utils/service-grant.util.ts` 하나
+- 세션으로 부를 때도 `@Service(...)` 가 붙은 곳은 같은 권한을 본다. 회원이면 누구나 쓰는 기능(내 정보·내 카드·내 결제 내역)에만 **`@MemberSession()`** 을 붙인다. 🔴 새 API 에 이걸 붙이는 것은 «전 회원에게 공개»라는 뜻이다 — 돈·발송·남의 데이터가 걸린 곳에는 붙이지 않는다
+- **기본 닫힘**: `@Service` 가 없는 곳은 API 키로 열리지 않는다. 관리 기능(`/auth/clients`, `/auth/api-grants`)과 API 키 관리는 `JwtAuthGuard`(세션 쿠키 전용, SSO 토큰 거부)만 쓴다
+- 권한 부족은 **403** 이다. 401 로 답하면 웹의 `apiFetch` 가 로그아웃으로 다룬다
+- 관리: 관리 콘솔 `/manage` «회원별 API 권한» ↔ `GET/PUT /auth/api-grants`(ADMIN, `admin/api-grants.controller.ts`, PUT 은 목록 전체를 맞춘다). 본인 것은 `GET /profile/api-services`
+- 마이그레이션 1800 이 기존 키에 켜져 있던 서비스를 소유자 권한으로 옮긴다
+- ⚠️ 일반 회원에게 실제로 열기 전에 더 필요한 것: 신청 화면, 호출량·발송 한도, 메일 발신 도메인 인증, 서비스별 분리(지금 웹훅·메일 콜백은 소유자 단위)
+- 검증: `node scripts/verify-api-grants.mjs`(격리 Docker PostgreSQL·Redis 에 AppModule 전체를 띄운다 — 부팅·DI·엔티티 등록까지 함께 걸린다)
 
 ### 통합 로그인(SSO/IdP) — `auth` 모듈
 
@@ -24,10 +37,13 @@
 - 서비스 회원 조회: `GET /sso/members`는 서버의 `Authorization: Basic base64(clientId:clientSecret)`로 자기 서비스의 ACTIVE 동의 계정만 조회한다. 이름·전화·이메일 검색, 최신 홈페이지 최초 로그인 순, 페이지당 최대 100명. `GET /sso/members/:id`는 같은 인증·동의 조건으로 회원 기본정보, 닉네임·생년월일, 전화번호 확인 여부, 계정 주소를 조회한다. 다른 서비스 회원과 철회한 동의는 404이며 CI·결제 고객 ID·수령 비밀키 등은 반환하지 않는다. 연락처와 검색은 계정별 동의 scope를 따르며 계정 생성일과 서비스 최초 로그인일을 구분한다. 관리자 UI를 가진 서비스는 자체 관리자 인증을 먼저 확인해야 한다. 응답은 `private, no-store`, Swagger에는 노출하지 않는다. 검증: `node scripts/verify-sso-members.mjs` (`MEMBERS_TEST_PGLITE`로 외부 PGlite 설치 경로 지정 가능).
 - 토큰 교환 로그인(2026-12-22): `POST /sso/social-login`(서비스 Basic 인증, `sso-social-login.controller.ts` + `social-token.service.ts`). 앱-앱 로그인은 네이티브 SDK 가 앱 안에서 끝내 `/auth/authorize` 를 탈 수 없으므로, 서비스 서버가 앱에서 받은 제공자 토큰(`{ provider, accessToken }`, 애플은 `{ provider: 'apple', idToken, name? }`)을 넘기면 제공자에 확인한 뒤 브라우저 로그인과 **같은 회원 규칙**(`findOrCreateSocialUser`)으로 회원을 찾거나 만들고 `{ sub, ...동의 범위 프로필 }`을 돌려준다. 플랫폼 토큰은 내주지 않는다(서비스가 `sub` 로 자기 세션을 만든다). 동의 화면을 띄울 자리가 없어 `autoGrant` 클라이언트만 쓸 수 있고(아니면 403), 동의 기록은 `allowedScopes` 전체로 남긴다. 🔴 **토큰이 우리 앱에 발급된 것인지 먼저 본다** — 구글 회원 번호는 계정 단위, 애플은 팀 단위라 남의 앱 토큰도 같은 회원을 가리킨다. 허용 목록은 env 이고 비어 있으면 통과가 아니라 503 으로 거부한다: `API_KAKAO_APP_ID`(콘솔의 숫자 앱 ID), `API_GOOGLE_TOKEN_AUDIENCES`(앱별 클라이언트 ID, `API_GOOGLE_CLIENT_ID` 는 자동 포함), `API_APPLE_CLIENT_IDS`(앱 번들 ID) — 모두 쉼표로 여러 개. 네이버는 발급 대상을 알려 주는 API 가 없다(회원 번호가 애플리케이션마다 달라 남의 앱 토큰은 우리 회원과 이어지지 않는다). 애플은 이 경로로만 로그인된다(웹 로그인 화면에는 없다). 🔴 애플 토큰 검증은 모듈의 `JwtService` 가 아니라 전용 인스턴스를 쓴다 — 모듈 것은 플랫폼 비밀키가 기본값이라 `publicKey` 를 넘겨도 RS256 검증이 전부 실패한다. 서비스 인증은 `/sso/members` 와 같은 `service-client-auth.ts`. 검증: `node scripts/verify-sso-social-login.mjs`(제공자 응답은 axios 어댑터로 대체, DB·네트워크 없음).
 - 소셜 계정 추가 연결(2026-12-22): 소셜 계정은 로그인할 때 기존 회원에 자동으로 붙지 않고(이메일·CI 가 겹치면 거절), **로그인한 뒤 내 정보 화면에서만** 잇는다. 웹이 `POST /auth/social/link/:provider`(세션 필요)로 5분짜리 표식 쿠키 `social_link` 를 받고 평소 소셜 로그인 주소로 이동하면, 콜백의 `handleSocialLink` 가 표식을 보고 로그인 대신 `linkSocialAccount` 로 잇고 `/profile?social_linked=…|social_error=…` 로 돌려보낸다(세션을 새로 내주지 않는다). 이미 다른 회원의 수단이면 거절하고 옮기지 않으며, 같은 종류는 회원당 하나다. 🔴 표식에는 `sub` 를 넣지 않는다 — 같은 비밀키로 서명해서 `sub` 가 있으면 세션 토큰으로 통한다. 표식의 수단이 다르거나 위조됐거나 브라우저가 다른 회원으로 바뀌었으면 평소 로그인으로 넘어가고, 로그아웃이 표식을 지운다. 내 정보 화면은 등록할 수 있는 수단 전부(`SOCIAL_PROVIDERS`: 카카오·네이버·구글·애플)를 연결 여부와 함께 보여 주며, 애플은 웹 인증 흐름이 없어 연결 버튼이 없다(앱 로그인으로만 생긴다). 검증: `node scripts/verify-social-link.mjs`. 서비스 서버용 같은 기능은 `POST /sso/social-login/link`(`{ sub, provider, accessToken | idToken }`, 서비스 Basic 인증) — 서비스가 자기 화면에서 로그인시킨 회원에게 수단을 붙인다. 그 서비스에 동의가 살아 있는 회원이 아니면 404, `autoGrant` 가 아니면 403, 규칙은 웹 연결과 같다(다른 회원의 수단 409). 애플은 이 경로로만 기존 회원에 붙는다. 짝이 되는 해제는 `POST /sso/social-login/unlink`(`{ sub, provider }`) — 내 정보 화면의 해제와 같은 `unlinkSocialAccount` 라 마지막 로그인 수단이면 400 이다. 검증은 `verify-sso-social-login.mjs` 에 함께 있다.
-- 클라이언트 관리: 관리 콘솔 `/manage`의 SSO 섹션(**ADMIN role 전용**, `user.roles` 기준) ↔ API `/auth/clients` CRUD+시크릿 재발급(`sso-admin.controller.ts`, `ApiKeyOrSessionGuard`+`RolesGuard`, 문서 미노출). 🔴 AdminJS 관리자 패널(`/skyeon15`)은 2026-12-23 삭제했다 — Nest 전역 가드가 AdminJS 라우터에는 걸리지 않아 로그인 없이 인터넷에 열려 있었다. 다시 들이지 않는다. 회원 상태·역할 변경은 화면이 없고 DB 에서 직접 한다
+- 클라이언트 관리: 관리 콘솔 `/manage`의 SSO 섹션(**ADMIN role 전용**, `user.roles` 기준) ↔ API `/auth/clients` CRUD+시크릿 재발급(`sso-admin.controller.ts`, `JwtAuthGuard`+`RolesGuard`, 문서 미노출. API 키로는 열지 않는다). 🔴 AdminJS 관리자 패널(`/skyeon15`)은 2026-12-23 삭제했다 — Nest 전역 가드가 AdminJS 라우터에는 걸리지 않아 로그인 없이 인터넷에 열려 있었다. 다시 들이지 않는다. 회원 상태·역할 변경은 화면이 없고 DB 에서 직접 한다
 - 로그인 수단: 소셜 3종 + **Resend 이메일 일회용 코드**. 신규 이메일은 가입 가능하고, 기존 계정은 로그인 상태에서 이메일 소유를 인증해 연결한다. `users.loginEmail`은 수정 가능한 연락처 `email`과 별개이며 자동 연결/백필 금지. 프로필에서 연결·변경·해제 가능. 마지막 로그인 수단은 해제 불가. 이메일 세션은 `refresh_tokens.sessionExpiresAt`으로 1시간 절대 만료하며 쿠키는 세션 쿠키다. 코드 5분/5회/1회용, Redis Lua 원자 처리·장애 시 거부, HMAC 저장, 브라우저·용도·사용자 바인딩. 인증 메일은 `mail` 모듈의 발송처(`MAIL_PROVIDER`)로 바로 보내며 기록에 남기지 않는다(아래 «메일 발송»). `API_RESEND_API_KEY`, `API_MAIL_FROM`(없으면 `API_RESEND_FROM`), `API_EMAIL_OTP_SECRET`은 Doppler에서 관리. 검증: `node scripts/verify-email-login.mjs` (격리 Docker PostgreSQL/Redis, 메일 대체 응답).
+- 사람 확인(Cloudflare Turnstile, `auth/turnstile.util.ts`, 2026-12-23): 인증코드 메일을 보내기 전(`POST /auth/email/request`·`/link/request`)에 `body.turnstileToken` 을 Cloudflare 에 물어 확인한다. 한도 차감보다 먼저 보고, 호스트(`API_WEB_URL`)와 용도(`email-login`/`email-link`)까지 맞아야 한다. 키는 Doppler prd 의 `API_TURNSTILE_SITE_KEY`·`API_TURNSTILE_SECRET_KEY`(Cloudflare 위젯 `platform-bbforest`)이며 둘 다 있어야 켜진다(로컬은 비워 두면 꺼짐). 공개키는 `GET /auth/email/status` 의 `turnstileSiteKey` 로 화면에 내려주므로 빌드 인자가 필요 없다. 🔴 Cloudflare 에 물어볼 수 없으면 503 으로 거부한다(소셜 로그인은 영향 없음). 끄려면 두 키를 비우고 재시작한다. 화면은 `components/email-code-form.tsx`(토큰은 1회용이라 요청마다 새로 받는다)
+- 접속자 IP(`common/utils/client-ip.util.ts`, 2026-12-23): `main.ts` 의 `clientIpMiddleware` 가 `CF-Connecting-IP` 로 `X-Forwarded-For` 를 덮어써 `req.ip`·`@Ip()`·접속 로그가 모두 실제 접속자 IP 를 쓴다. 🔴 `X-Forwarded-For` 맨 앞 값은 접속자가 적어 보낼 수 있으니 직접 읽지 않는다. 이 헤더를 믿는 근거는 원본 서버(a1-3 Caddy)가 Cloudflare 를 거치지 않은 요청을 403 으로 막는 것이다 — 그 차단을 풀면 위조할 수 있게 된다. 횟수 제한 키는 `rateLimitIp`(IPv6 은 /64 로 묶음)를 쓴다. 두 항목 검증은 `verify-email-login.mjs`, 화면은 `verify-email-login-ui.mjs`
 - PG 심사용 계정: `API_REVIEW_LOGIN_EMAIL`의 주소 하나만 `API_REVIEW_LOGIN_CODE`(숫자 6자리) 고정 코드로 로그인한다(심사자는 메일함을 못 본다). 로그인 용도에만 적용하고 이메일 연결에는 메일 코드를 그대로 요구한다. 메일은 보내지 않으며 발송·검증 한도, 5회 시도, 브라우저 바인딩, 1시간 세션은 그대로다. 둘 중 하나를 비우거나 형식이 틀리면 꺼진다. 심사가 끝나면 Doppler에서 비운다. 서비스 관리자 권한을 주지 않는다.
 - 소셜 로그인은 인증된 `(provider, providerUserId)`로만 사용자를 찾는다. 기존 세션이나 이메일·CI 일치로 새 소셜 계정을 기존 사용자에게 연결하지 않는다. 이미 저장된 연결은 계속 로그인에 사용하며, 처음 인증한 소셜 계정은 신규 가입한다. 이메일·CI가 기존 사용자와 충돌하면 400으로 기존 로그인 수단 사용을 안내한다. 프로필에는 저장된 로그인 계정 조회·해제만 제공한다. 검증: `node scripts/verify-social-login.mjs`.
+- 소셜 로그인 `state`(`auth/social-state.util.ts`, 2026-12-23): 시작할 때 무작위 state 와 돌아갈 주소를 10분짜리 서명 쿠키 `social_state` 에 묶고, 콜백은 쿠키와 맞을 때만 로그인시킨다. 아니면 `/login?social_error=expired`. 🔴 돌아갈 주소를 제공자 state 나 콜백 쿼리에 싣지 않는다(로그인 CSRF·외부 이동). 목적지는 플랫폼 자신의 주소만 된다. ⚠️ 시작한 브라우저와 돌아온 브라우저가 다르면 다시 로그인해야 한다. 검증: `node scripts/verify-kakao-login.mjs`.
 - 계정 상태: `users.status`가 `ACTIVE`가 아니면(`WITHDRAWN` 탈퇴·`BLOCKED` 차단) 새 토큰을 하나도 내주지 않는다. 이메일 로그인·소셜 로그인(기존 연결)·`/auth/authorize`·`/auth/token`·세션 갱신·SSO 리프레시가 모두 `assertActive`로 401을 낸다. 이미 나간 액세스 토큰(15분)은 만료까지 유효하므로 즉시 끊으려면 `refresh_tokens`도 지운다. 검증: `verify-social-login.mjs`에 탈퇴·차단 케이스 포함.
 - 회원 탈퇴(`users/account-withdrawal.service.ts`, 2026-12-10): 웹 `/profile/withdraw` → `GET/POST /auth/me/withdrawal`(브라우저 세션만). 진행 중 주문·포인트가 있어도 막지 않고 화면에서 알린다. 계정 행은 지우지 않고 개인정보 칸을 비운다(이름 «탈퇴한 회원»). 이름·메일·전화는 **언제나** `withdrawn_user_archives`에 5년 분리보관한다(플랫폼은 연동 서비스의 주문을 모르므로 «결제 기록 없음»으로 파기하지 않는다, 2026-12-10 사용자 결정). `reason` 은 플랫폼 결제 기록(`payment_transactions.userId` 또는 `externalUserId`)이 있으면 `payment_records`, 없으면 `service_records`. 결제 기록이 있으면 Stripe Customer 를 남기고, 없으면 Customer 는 지운다. 토큰·소셜 연결은 지우고, 카드는 비활성화 후 PG에서도 삭제(실패는 로그만), 동의(`oauth_grants`)는 REVOKED 로 남긴다(어느 서비스 회원이었는지 알아야 통지할 수 있다). 판매자·API 키·웹훅·서비스 관리자·ADMIN/DEVELOPER 계정은 본인 탈퇴를 막는다. DB 에서 상태만 `WITHDRAWN` 으로 바꾼 계정(`withdrawnAt` 없음)은 6시간 주기 점검이 (계정 병합으로 WITHDRAWN 이 된 옛 계정, 즉 `metadata.mergedIntoUserId` 가 있는 계정은 빼고) 같은 처리로 마무리하고, 같은 점검이 기한 지난 분리보관을 파기한다. 연동 서비스는 `GET /sso/members/withdrawn?after=&limit=`(서비스 Basic 인증, 커서 = `withdrawnAt_id`)로 탈퇴자를 가져가 자기 데이터를 정리한다. 검증: `node scripts/verify-account-withdrawal.mjs`(격리 Docker PostgreSQL·실제 마이그레이션·PG 대체).
 - **미구현**: PKCE — 클라이언트는 secret 보관 가능한 confidential(백엔드)이어야 함
@@ -337,8 +353,7 @@ allowedScopes 를 검사해야 한다. 🔴 지금 켜면 **allowedScopes 가 �
   서비스에 나가는 것은 플랫폼 메일 id(`mail_messages.id`)와 플랫폼 상태(`MailStatus`)뿐이다
 - **엔드포인트**(`mail.controller.ts`, API 키 + `mail` 권한):
   `POST /mail/send` · `GET /mail/messages/:id` · `GET/POST/DELETE /mail/webhooks`.
-  🔴 가드는 `ApiKeyGuard` 다. `ApiKeyOrSessionGuard` 는 로그인 세션이면 서비스 권한 검사 없이 통과하므로
-  여기 쓰면 아무 회원이나 우리 도메인으로 메일을 보낸다. 소유자(`userId`) 없는 키도 거부한다
+  🔴 가드는 `ApiKeyGuard` 다(서버끼리 부르는 창구라 세션을 받지 않는다). 소유자(`userId`) 없는 키도 거부한다
 - **응답 코드가 «나갔는가»의 판정이다**: 201 접수 / 400·422 안 나감 / 502·503 모름.
   서비스는 502·503 이면 같은 `idempotencyKey`(본문 또는 `Idempotency-Key` 헤더)로 다시 부른다.
   키는 `mail_messages(ownerUserId, idempotencyKey)` 유니크로 막고, 발송처에는 `<소유자>/<키>` 로 넘긴다
@@ -388,6 +403,7 @@ allowedScopes 를 검사해야 한다. 🔴 지금 켜면 **allowedScopes 가 �
     `() => PaymentMethod` 화살표도 지연 호출이라 안전하다. 터지는 건 **단수 속성 한 줄**뿐이다
   - **타입체크로는 안 잡힌다**(`tsc --noEmit` 통과한다). 빌드 전에 확인하려면 컴파일 후
     그 모듈을 실제로 import 해 볼 것
+- 🔴 **PayApp 웹훅은 위조를 거른 뒤에만 반영한다**(`assertGenuinePayappNotice`): 판매자 userid·linkkey·linkval, 주문번호, 거래번호, 금액이 우리 기록과 맞아야 하고 아니면 403. 저장 실패는 삼키지 않고 던진다(SUCCESS 를 안 주면 PayApp 이 다시 보낸다). linkkey·linkval 은 저장·로그에 남기지 않는다. 검증: `node scripts/verify-payment-metadata.mjs`
 - 🔴 **엔티티를 새로 만들면 세 곳에 등록할 것** — `TypeOrmModule.forFeature([...])`(모듈),
   **`app.module.ts` 의 `entities: [...]`**, **`data-source.ts` 의 `entities: [...]`**.
   뒤 둘은 **글롭이 아니라 명시적 배열**이라 빠뜨리기 쉽고, 빠뜨리면 `tsc` 도 `forFeature` 도
