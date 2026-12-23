@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { getStripe } from '@/lib/stripe';
 import { apiFetch } from '@/lib/api';
+import { safeInternalPath } from '@/lib/auth-redirect';
 import { CONFIG } from '@/lib/constants';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,12 +12,6 @@ import { Alert, AlertDescription } from '@/components/ui/alert';
 
 const API_BASE = CONFIG.API_BASE;
 const DEFAULT_NEXT = '/manage';
-
-// 오픈 리다이렉트 방지: 앱 내부 경로(단일 '/'로 시작)만 허용
-function safeNext(next: string | null): string {
-  if (!next || !next.startsWith('/') || next.startsWith('//')) return DEFAULT_NEXT;
-  return next;
-}
 
 /**
  * 리다이렉트형 결제수단(네이버페이 등) 복귀 콜백.
@@ -31,7 +26,7 @@ function StripeReturn() {
   const [message, setMessage] = useState('결제사 응답을 확인하는 중입니다...');
   const handled = useRef(false);
 
-  const next = safeNext(params.get('next'));
+  const next = safeInternalPath(params.get('next'), DEFAULT_NEXT);
   const setupIntentSecret = params.get('setup_intent_client_secret');
   const paymentIntentSecret = params.get('payment_intent_client_secret');
 

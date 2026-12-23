@@ -315,6 +315,15 @@ try {
   assert.equal(withNonce.searchParams.get('nonce'), 'keep-me');
   assert.equal(new URL(resolvePostAuthDestination(params({}), '/api').external, 'https://platform.example').searchParams.has('nonce'), false);
 
+  // ── Web: 로그인 뒤 이동은 내부 경로만 — javascript: 실행과 외부 사이트 이동 차단 ──
+  const landing = (redirect) => resolvePostAuthDestination(new URLSearchParams({ redirect }), '/api').internal;
+  for (const bad of ['javascript:alert(1)', ' javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'java\nscript:alert(1)', 'data:text/html,x', 'https://evil.test', '//evil.test', '/\\evil.test', '/\t/evil.test', '\\\\evil.test', 'evil', '']) {
+    assert.equal(landing(bad), '/profile', `unsafe redirect accepted: ${JSON.stringify(bad)}`);
+  }
+  for (const good of ['/manage', '/alimtalk', '/payments/register?client_id=a&return_url=https%3A%2F%2Fshop.example%2Fdone', '/profile#cards']) {
+    assert.equal(landing(good), good);
+  }
+
   console.log('OIDC: RS256 id_token verifies against JWKS, tamper/foreign key rejected, nonce/state/claims, Basic+form and JSON+body clients, snake_case+camelCase keys, id_token is not a session, access requirement at authorize/token/refresh, discovery, key formats, HS256 fallback passed.');
 } finally {
   await app?.close();

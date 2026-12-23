@@ -6,6 +6,22 @@ export type PostAuthDestination =
   | { external: string }
   | { internal: string };
 
+const INTERNAL_ORIGIN = 'http://internal.invalid';
+
+/**
+ * 주소창에서 온 이동 목적지를 앱 내부 경로로만 제한한다(아니면 fallback).
+ * 🔴 검사 없이 router 에 넘기면 `javascript:` 가 플랫폼 출처에서 실행되고 외부 사이트로도 튄다.
+ * `//evil`·`/\evil`·`/<탭>/evil` 은 브라우저가 외부 주소로 읽으므로 문자열이 아니라 URL 해석 결과로 가른다.
+ */
+export function safeInternalPath(path: string | null, fallback: string): string {
+  if (!path?.startsWith('/')) return fallback;
+  try {
+    return new URL(path, INTERNAL_ORIGIN).origin === INTERNAL_ORIGIN ? path : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function resolvePostAuthDestination(
   params: URLSearchParams,
   apiBase: string,
@@ -14,7 +30,7 @@ export function resolvePostAuthDestination(
   const redirectUri = params.get('redirect_uri');
   const scope = params.get('scope') || 'openid profile';
   const state = params.get('state') || '';
-  const redirectPath = params.get('redirect') || '/profile';
+  const redirectPath = safeInternalPath(params.get('redirect'), '/profile');
 
   if (clientId && redirectUri) {
     // 🔴 URL 객체로 조립하지 않는다. apiBase 는 rewrites 를 타는 상대경로('/api')라

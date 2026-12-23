@@ -6,7 +6,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { CONFIG } from '@/lib/constants';
 import { EmailCodeForm } from '@/components/email-code-form';
 import { isProfileComplete } from '@/lib/profile';
-import { resolvePostAuthDestination } from '@/lib/auth-redirect';
+import { resolvePostAuthDestination, safeInternalPath } from '@/lib/auth-redirect';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
@@ -27,7 +27,7 @@ function LoginForm() {
   const searchParams = useSearchParams();
 
   const clientId = searchParams.get('client_id');
-  const redirectPath = searchParams.get('redirect') || '/profile';
+  const redirectPath = safeInternalPath(searchParams.get('redirect'), '/profile');
 
   // 1. 클라이언트 정보(브랜딩) 가져오기
   useEffect(() => {
