@@ -373,6 +373,8 @@ allowedScopes 를 검사해야 한다. 🔴 지금 켜면 **allowedScopes 가 �
     `verifyClientCredentials`(`auth/service-client-auth.ts`) 하나로 한다
   - 저장: 전역 `ValidationPipe` 가 없어 DTO·`Pick<>` 타입은 실행 중에 아무것도 거르지 않는다. `update(id, body)`·
     `Object.assign(entity, body)` 대신 허용한 칸만 골라 옮긴다(`roles`·`userId` 로 관리자 승격이 됐다)
+- 🔴 **웹에서 주소창으로 받은 이동 목적지(`redirect`·`next`)는 `apps/web/lib/auth-redirect.ts` 의 `safeInternalPath` 를 거친다.**
+  그대로 `router.replace`·`location.href` 에 넘기면 `javascript:` 가 플랫폼 출처에서 실행된다(2026-12-23 로그인 화면에서 재현). 검증은 `verify-oidc.mjs`
 - **Swagger CLI 플러그인 금지**: api가 ESM이라 플러그인이 require 주입으로 부팅을 깨뜨림. DTO + `@ApiProperty`로 직접 명세할 것
 - 🔴 **엔티티끼리 서로 import 하면 `Relation<>`을 쓸 것** (ESM + `emitDecoratorMetadata` 함정).
   양방향 관계(`@OneToMany` ↔ `@ManyToOne`)는 두 파일이 서로를 import 하는데, `paymentMethod: PaymentMethod`
