@@ -81,7 +81,9 @@ try {
   for (const service of list.body.services) {
     for (const doc of service.documents) {
       const res = await http.get(`/legal/documents/${service.id}/${doc.id}`).expect(200);
-      assert.equal(res.body.version, doc.currentVersion);
+      // 합쳐진 문서는 현행판이 대상 문서다
+      if (doc.merged) assert.equal(res.body.service.id, doc.mergedInto.service);
+      else assert.equal(res.body.version, doc.currentVersion);
       assert.ok(res.body.markdown.length > 100, `${service.id}/${doc.id} 본문`);
       assert.ok(!/email-protection|\[object Object\]/.test(res.body.markdown));
       // 공통 값(legal/common.json)이 채워져 나간다 — 지난 판·예고판도 `{{…}}` 가 남으면 안 된다
@@ -96,7 +98,8 @@ try {
   const platformPrivacy = await http.get('/legal/documents/platform/privacy').expect(200);
   assert.match(platformPrivacy.body.markdown, /^파란대나무숲\(주\)/);
   assert.match(platformPrivacy.body.markdown, /개인정보침해신고센터/);
-  const en = await http.get('/legal/documents/bbforest-shop/privacy?locale=en').expect(200);
+  // 번역본: 지난 판은 번역본이 그대로 열리고, 통합본은 번역본이 없어 한국어 원본이 나온다
+  const en = await http.get('/legal/documents/bbforest-shop/privacy?version=2026-10-05&locale=en').expect(200);
   assert.equal(en.body.locale, 'en');
   assert.match(en.body.markdown, /Personal Information Protection Act/);
   const noTranslation = await http.get('/legal/documents/park050/privacy?locale=en').expect(200);
