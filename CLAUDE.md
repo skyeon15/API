@@ -42,6 +42,7 @@ Cloudflare Access 의 Generic OIDC IdP 로 이 SSO 를 붙일 수 있게 표준�
   - 🔴 서명은 모듈의 `JwtService` 가 아니라 전용 인스턴스로 한다(모듈 것은 비밀키가 먼저 잡힌다. 애플 토큰 검증과 같은 함정)
   - 열쇠를 바꾸면 `kid` 가 바뀐다. 옛 공개키를 함께 내주는 장치는 없으므로 바꾼 직후 1시간(id_token 수명) 안에 발급된 토큰은 검증되지 않는다 — 자체 연동 서비스는 서명을 검증하지 않아 영향이 없고, Cloudflare 는 로그인 순간에만 검증한다
 - `iss` 는 `oidcIssuer()` = env `API_OIDC_ISSUER`, 없으면 `{API_WEB_URL}/api`(운영 `https://platform.bbforest.net/api`). 예전 고정값 `https://gaon.bbforest.net` 은 죽은 주소였다. discovery 는 `GET /.well-known/openid-configuration`(공개 주소로는 `{iss}/.well-known/openid-configuration`), `oidc-discovery.controller.ts`
+- `POST /auth/token` 은 **200** 으로 답한다(`@HttpCode(200)`). Nest 기본값 201 이면 Cloudflare Access 가 토큰 응답을 받고도 «Failed to fetch user/group information from the identity provider» 로 로그인을 끊는다(2026-12-23 운영에서 실측 — 200 으로 바꾸자 통과)
 - `POST /auth/token`: 본문은 JSON·`application/x-www-form-urlencoded` 둘 다, 클라이언트 인증은 본문(`client_id`·`client_secret`) 또는 `Authorization: Basic`(본문이 우선)
 - `GET /auth/authorize`: `nonce` 를 받으면 id_token 의 `nonce` 로 돌려준다(로그인·가입·동의 화면을 거쳐도 유지 — `apps/web/lib/auth-redirect.ts`). `state` 는 **인코딩해서** 돌려준다(예전엔 디코딩된 값을 그대로 붙여 `+`·`=`·`&` 가 든 state 가 깨졌다)
 - 🔴 Cloudflare 는 userinfo 를 부르지 않고 **id_token 의 `email` 클레임으로 사용자를 식별**한다. scope 에 `email` 이 있어야 하고(클라이언트 `allowedScopes` 에도), `users.email` 이 비어 있는 회원은 로그인하지 못한다. `users.email` 은 본인이 고칠 수 있는 연락처라 **Cloudflare 정책을 이메일 값으로 걸면 안 된다** — 누가 통과하는지는 아래 통과 요건으로 플랫폼에서 정한다
