@@ -131,25 +131,6 @@ function RegisterForm() {
     }
   };
 
-  const recordSignupConsent = async () => {
-    const res = await fetch(`${API_BASE}/legal/documents`);
-    const { services } = await res.json();
-    const platform = services.find((s: { id: string }) => s.id === 'platform');
-    if (!platform) return;
-    await apiFetch(`${API_BASE}/legal/consents`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        method: 'signup',
-        documents: platform.documents.map((doc: { id: string; currentVersion: string }) => ({
-          service: 'platform',
-          id: doc.id,
-          version: doc.currentVersion,
-        })),
-      }),
-    });
-  };
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -195,9 +176,6 @@ function RegisterForm() {
         );
         return;
       }
-      // 아래 «가입 완료 시 동의» 고지를 보고 누른 것이므로, 그때의 플랫폼 약관·방침 판을 기록한다.
-      // 실패해도 가입을 막지 않는다 — 기록이 없으면 서비스 로그인 때 동의 화면이 대신 받는다.
-      await recordSignupConsent().catch(() => {});
       await refresh();
       goToDestination();
     } catch {

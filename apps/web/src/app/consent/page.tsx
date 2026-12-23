@@ -1,7 +1,8 @@
 'use client';
 
-// 약관 동의 화면. 서비스에 처음 연결할 때(또는 불리한 개정으로 다시 받아야 할 때) API 의
-// `/auth/authorize` 가 이리로 보낸다. 동의를 적은 뒤 같은 authorize 주소로 되돌아가면 코드가 나간다.
+// 마케팅 수신 동의 화면. 수신 동의를 받는 서비스에 처음 연결할 때 API 의 `/auth/authorize` 가
+// 이리로 보낸다. 답(거절 포함)을 적은 뒤 같은 authorize 주소로 되돌아가면 코드가 나간다.
+// 약관·방침은 동의를 따로 적지 않는다 — 이용하면 적용되므로 링크로 알리기만 한다.
 // 🔴 이 화면은 redirect_uri 로 직접 보내지 않는다 — 검증은 authorize 가 한다.
 
 import { Suspense, useEffect, useState } from 'react';
@@ -16,15 +17,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 
 const API_BASE = CONFIG.API_BASE;
 
-interface PendingDocument {
-  service: string;
-  serviceName: string;
-  document: string;
-  title: string;
-  kind: 'agree' | 'notice';
-  version: string;
-}
-
 interface MarketingPrompt {
   service: string;
   serviceName: string;
@@ -38,7 +30,6 @@ function ConsentForm() {
   const clientId = searchParams.get('client_id');
 
   const [clientName, setClientName] = useState('');
-  const [pending, setPending] = useState<PendingDocument[] | null>(null);
   const [marketing, setMarketing] = useState<MarketingPrompt | null>(null);
   const [marketingAgreed, setMarketingAgreed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -79,36 +70,29 @@ function ConsentForm() {
         return res.json();
       })
       .then((data) => {
-        // 받을 것이 없으면(이미 동의했거나 뒤로 가기로 다시 들어온 경우) 바로 넘어간다
-        if (!data.pending.length) {
+        // 물을 것이 없으면(이미 답했거나 뒤로 가기로 다시 들어온 경우) 바로 넘어간다
+        if (!data.marketingPrompt) {
           proceed();
           return;
         }
-        setPending(data.pending);
         setMarketing(data.marketingPrompt);
       })
-      .catch(() => setError('약관 정보를 불러오지 못했습니다. 새로 고친 뒤 다시 시도해주세요.'));
+      .catch(() => setError('정보를 불러오지 못했습니다. 새로 고친 뒤 다시 시도해주세요.'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authLoading, user, clientId]);
 
-  const handleAgree = async () => {
-    if (!pending) return;
+  const handleContinue = async () => {
+    if (!marketing) return;
     setSubmitting(true);
     setError('');
     try {
-      const res = await apiFetch(`${API_BASE}/legal/consents`, {
+      const res = await apiFetch(`${API_BASE}/legal/marketing`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          service: marketing.service,
+          agreed: marketingAgreed,
           method: 'sso_connect',
-          documents: pending.map((doc) => ({
-            service: doc.service,
-            id: doc.document,
-            version: doc.version,
-          })),
-          ...(marketing
-            ? { marketing: { service: marketing.service, agreed: marketingAgreed } }
-            : {}),
         }),
       });
       if (!res.ok) {
@@ -116,19 +100,19 @@ function ConsentForm() {
         setError(
           typeof data?.message === 'string'
             ? data.message
-            : '동의를 저장하지 못했습니다. 잠시 후 다시 시도해주세요.',
+            : '선택을 저장하지 못했습니다. 잠시 후 다시 시도해주세요.',
         );
         return;
       }
       proceed();
     } catch {
-      setError('동의를 저장하지 못했습니다. 잠시 후 다시 시도해주세요.');
+      setError('선택을 저장하지 못했습니다. 잠시 후 다시 시도해주세요.');
     } finally {
       setSubmitting(false);
     }
   };
 
-  if (!pending && !error) return null;
+  if (!marketing && !error) return null;
 
   const serviceLabel = clientName || '서비스';
 
@@ -136,10 +120,8 @@ function ConsentForm() {
     <div className="min-h-screen flex items-center justify-center bg-muted/40 p-4">
       <Card className="w-full max-w-sm">
         <CardHeader className="text-center">
-          <CardTitle className="text-2xl">약관 동의</CardTitle>
-          <CardDescription>
-            {serviceLabel} 이용을 시작하기 전에 아래 내용을 확인해주세요.
-          </CardDescription>
+          <CardTitle className="text-2xl">{serviceLabel} 시작하기</CardTitle>
+          <CardDescription>혜택·이벤트 안내를 받을지 선택해주세요.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
           {error && (
@@ -148,48 +130,37 @@ function ConsentForm() {
             </Alert>
           )}
 
-          {pending && (
+          {marketing && (
             <>
-              <ul className="divide-y rounded-md border text-sm">
-                {pending.map((doc) => (
-                  <li
-                    key={`${doc.service}/${doc.document}`}
-                    className="flex items-center justify-between gap-3 px-3 py-2.5"
-                  >
-                    <span>
-                      <span className="text-muted-foreground">{doc.serviceName}</span>{' '}
-                      <span className="font-medium">{doc.title}</span>
-                    </span>
-                    <a
-                      href={`/legal/${doc.service}/${doc.document}?version=${doc.version}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="shrink-0 text-xs underline text-muted-foreground hover:text-foreground"
-                    >
-                      보기
-                    </a>
-                  </li>
-                ))}
-              </ul>
+              <label className="flex items-center gap-2.5 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="size-4 shrink-0 accent-[var(--primary)]"
+                  checked={marketingAgreed}
+                  onChange={(e) => setMarketingAgreed(e.target.checked)}
+                />
+                <span>(선택) {marketing.label}</span>
+              </label>
 
-              {marketing && (
-                <label className="flex items-center gap-2.5 text-sm cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="size-4 shrink-0 accent-[var(--primary)]"
-                    checked={marketingAgreed}
-                    onChange={(e) => setMarketingAgreed(e.target.checked)}
-                  />
-                  <span>(선택) {marketing.label}</span>
-                </label>
-              )}
-
-              <Button className="w-full" onClick={handleAgree} disabled={submitting}>
-                {submitting ? '저장 중...' : '동의하고 계속'}
+              <Button className="w-full" onClick={handleContinue} disabled={submitting}>
+                {submitting ? '저장 중...' : '계속'}
               </Button>
 
               <p className="text-xs text-center text-muted-foreground leading-relaxed">
-                «동의하고 계속»을 누르면 위 이용약관에 동의하고 개인정보처리방침을 확인한 것으로 기록됩니다.
+                서비스를 이용하면{' '}
+                <a href="/terms" target="_blank" rel="noopener noreferrer" className="underline">
+                  이용약관
+                </a>
+                과{' '}
+                <a
+                  href={`/legal/${marketing.service}/privacy`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline"
+                >
+                  개인정보처리방침
+                </a>
+                이 적용됩니다.
               </p>
             </>
           )}

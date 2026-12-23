@@ -1,6 +1,6 @@
 'use client';
 
-// 내 약관 동의 내역과 서비스별 마케팅 수신 설정. 수신 동의는 여기서 언제든 철회할 수 있어야 한다.
+// 서비스별 마케팅 수신 설정. 수신 동의는 여기서 언제든 철회할 수 있어야 한다.
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -12,14 +12,6 @@ import { Switch } from '@/components/ui/switch';
 
 const API_BASE = CONFIG.API_BASE;
 
-interface ConsentRow {
-  service: string;
-  document: string;
-  version: string;
-  kind: 'agree' | 'notice';
-  createdAt: string;
-}
-
 interface MarketingRow {
   service: string;
   agreed: boolean;
@@ -30,7 +22,6 @@ interface ServiceInfo {
   id: string;
   name: string;
   marketing: { label: string } | null;
-  documents: { id: string; title: string }[];
 }
 
 const formatDateTime = (iso: string) =>
@@ -39,7 +30,6 @@ const formatDateTime = (iso: string) =>
 export default function ProfileConsentsPage() {
   const { user, loading: authLoading } = useAuth();
   const [services, setServices] = useState<ServiceInfo[]>([]);
-  const [consents, setConsents] = useState<ConsentRow[]>([]);
   const [marketing, setMarketing] = useState<MarketingRow[]>([]);
   const [saving, setSaving] = useState('');
   const [error, setError] = useState('');
@@ -52,20 +42,16 @@ export default function ProfileConsentsPage() {
     ])
       .then(([docs, mine]) => {
         setServices(docs.services ?? []);
-        setConsents(mine.consents ?? []);
         setMarketing(mine.marketing ?? []);
       })
-      .catch(() => setError('동의 내역을 불러오지 못했습니다.'));
+      .catch(() => setError('수신 설정을 불러오지 못했습니다.'));
   }, [authLoading, user]);
 
   if (authLoading || !user) return null;
 
-  const serviceOf = (id: string) => services.find((s) => s.id === id);
-  // 수신 설정은 한 번이라도 연결한(문서에 동의했거나 수신 여부를 답한) 서비스만 보여 준다
+  // 수신 설정은 수신 여부를 한 번이라도 답한(= 연결한) 서비스만 보여 준다
   const marketingServices = services.filter(
-    (s) =>
-      s.marketing &&
-      (consents.some((c) => c.service === s.id) || marketing.some((m) => m.service === s.id)),
+    (s) => s.marketing && marketing.some((m) => m.service === s.id),
   );
 
   const toggleMarketing = async (service: string, agreed: boolean) => {
@@ -139,46 +125,13 @@ export default function ProfileConsentsPage() {
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader>
-            <CardTitle>약관 동의 내역</CardTitle>
-            <CardDescription>
-              전체 문서는{' '}
-              <Link href="/legal" className="underline">
-                약관·정책
-              </Link>
-              에서 볼 수 있습니다.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            {consents.length === 0 ? (
-              <p className="text-sm text-muted-foreground">기록된 동의 내역이 없습니다.</p>
-            ) : (
-              <ul className="divide-y text-sm">
-                {consents.map((c) => {
-                  const service = serviceOf(c.service);
-                  const title = service?.documents.find((d) => d.id === c.document)?.title ?? c.document;
-                  return (
-                    <li
-                      key={`${c.service}/${c.document}/${c.version}`}
-                      className="flex flex-wrap items-baseline justify-between gap-x-4 py-2.5"
-                    >
-                      <Link
-                        href={`/legal/${c.service}/${c.document}?version=${c.version}`}
-                        className="underline"
-                      >
-                        {service?.name ?? c.service} {title}
-                      </Link>
-                      <span className="text-xs text-muted-foreground">
-                        {formatDateTime(c.createdAt)} {c.kind === 'agree' ? '동의' : '확인'}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </CardContent>
-        </Card>
+        <p className="text-sm text-muted-foreground">
+          이용약관과 개인정보처리방침은{' '}
+          <Link href="/legal" className="underline">
+            약관·정책
+          </Link>
+          에서 볼 수 있습니다.
+        </p>
       </div>
     </div>
   );

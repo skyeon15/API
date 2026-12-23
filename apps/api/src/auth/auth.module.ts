@@ -38,7 +38,7 @@ import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
       }),
     }),
     MailProviderModule,
-    forwardRef(() => LegalModule), // authorize 의 약관 동의 관문
+    forwardRef(() => LegalModule), // authorize 의 마케팅 수신 동의 관문
   ],
   providers: [AuthService, EmailAuthService, SocialTokenService, JwtAuthGuard],
   controllers: [

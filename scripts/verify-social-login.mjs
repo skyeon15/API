@@ -76,7 +76,7 @@ try {
       { provide: AuthService, useValue: service },
       { provide: getRepositoryToken(OauthClient), useValue: {} },
       // authorize 의 약관 동의 관문. 이 검증은 관문을 다루지 않으므로 «받을 문서 없음»으로 둔다
-      { provide: LegalConsentsService, useValue: { pendingForService: async () => [] } },
+      { provide: LegalConsentsService, useValue: { marketingPromptFor: async () => null } },
     ],
   }).compile();
   app = module.createNestApplication({ logger: false });

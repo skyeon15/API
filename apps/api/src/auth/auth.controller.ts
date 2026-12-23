@@ -122,11 +122,11 @@ export class AuthController {
       return res.redirect(loginUrl.toString());
     }
 
-    // 약관 동의 관문. 그 서비스(와 플랫폼)의 문서에 동의한 기록이 없으면 동의 화면을 먼저 거친다.
-    // 처음 연결할 때 한 번이고, 그 뒤 로그인에서는 뜨지 않는다. 화면이 동의를 적은 뒤 이 주소로 되돌아온다.
-    // 🔴 autoGrant 와 무관하다 — autoGrant 는 «정보 제공 범위» 동의를 생략하는 것이지 약관이 아니다.
-    const pending = await this.legalConsents.pendingForService(userId, clientId);
-    if (pending.length) {
+    // 마케팅 수신 동의 관문. 수신 동의를 받는 서비스인데 아직 한 번도 묻지 않았으면 동의 화면을 먼저 거친다.
+    // 처음 연결할 때 한 번이고(거절도 답이다), 화면이 답을 적은 뒤 이 주소로 되돌아온다.
+    // 약관·방침은 묻지 않는다 — 동의하지 않으면 쓸 수 없는 것이라 가입·이용이 곧 동의다.
+    // 🔴 autoGrant 와 무관하다 — autoGrant 는 «정보 제공 범위» 동의를 생략하는 것이다.
+    if (await this.legalConsents.marketingPromptFor(userId, clientId)) {
       const consentUrl = new URL(`${CONFIG.WEB_URL}/consent`);
       consentUrl.searchParams.set('client_id', clientId);
       consentUrl.searchParams.set('redirect_uri', redirectUri);
