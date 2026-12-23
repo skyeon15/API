@@ -51,8 +51,10 @@ try {
     card_name: '현대',
     card_quota: '00',
     card_num: 'private-card-number',
+    userid: 'seller-fixture',
     linkkey: 'private-key',
-    linkval: 'private-key',
+    linkval: 'private-val',
+    price: '39000',
     paymethod_group: '2',
   };
   const rawPayapp = {
@@ -254,7 +256,14 @@ try {
         ),
       ) ?? null,
   };
-  const payapp = new PaymentService({}, {}, {}, repo, {});
+  const sellers = [
+    { id: 'seller', sellerId: 'seller-fixture', linkKey: 'private-key', linkVal: 'private-val' },
+    { id: 'other', sellerId: 'other-fixture', linkKey: 'other-key', linkVal: 'other-val' },
+  ];
+  const sellerRepo = {
+    findOneBy: async ({ id }) => sellers.find((row) => row.id === id) ?? null,
+  };
+  const payapp = new PaymentService({}, {}, sellerRepo, repo, {});
   payapp.logger = silent;
   const tx = repo.create({
     orderId: 'payapp-order',
@@ -262,17 +271,58 @@ try {
     amount: 39000,
     status: 'pending',
     payMethod: 'payapp',
+    sellerId: 'seller',
   });
   rows.set(tx.id, tx);
+
+  // 위조 알림: 비밀값·판매자·주문번호·거래번호·금액 중 하나라도 어긋나면 거부하고 아무것도 바꾸지 않는다
+  const { PayappWebhookController } = await compiled('users/payapp-webhook.controller.js');
+  const endpoint = new PayappWebhookController(payapp);
+  endpoint.logger = silent;
+  const genuine = { ...approval, var1: tx.orderId };
+  const untouched = JSON.stringify(tx);
+  for (const [name, forged] of Object.entries({
+    'no secrets': { linkkey: undefined, linkval: undefined },
+    'empty secrets': { linkkey: '', linkval: '' },
+    'array secrets': { linkkey: ['private-key'], linkval: ['private-val'] },
+    'key only': { linkval: 'wrong' },
+    'value only': { linkkey: 'wrong' },
+    'other seller': { userid: 'other-fixture', linkkey: 'other-key', linkval: 'other-val' },
+    'wrong amount': { price: '1' },
+    'missing amount': { price: undefined },
+    'wrong mul_no': { mul_no: '77' },
+    'approval without order id': { var1: undefined },
+    'cancel without secrets': { pay_state: '9', linkkey: undefined, linkval: undefined },
+    'partial cancel of another payment': { pay_state: '70', mul_no: '500', orig_mul_no: '77' },
+  })) {
+    await assert.rejects(() => endpoint.handle({ query: {} }, { ...genuine, ...forged }), { status: 403 }, name);
+    assert.equal(JSON.stringify(tx), untouched, `${name} changed the payment`);
+  }
+  // 객체를 넣어 TypeORM 조건을 흔드는 요청은 없는 값으로 보고 지나간다
+  assert.equal(await endpoint.handle({ query: {} }, { ...genuine, mul_no: { a: 1 } }), 'SUCCESS');
+  assert.equal(JSON.stringify(tx), untouched);
+  // 저장 실패는 SUCCESS 가 아니다 — 페이앱이 다시 보내야 결제 완료를 놓치지 않는다
+  const { save } = repo;
+  repo.save = async () => { throw Error('db down'); };
+  const retried = { ...tx };
+  rows.set(tx.id, retried);
+  await assert.rejects(() => endpoint.handle({ query: {} }, genuine), /db down/);
+  repo.save = save;
+  rows.set(tx.id, tx);
+
   await payapp.handlePayappWebhook({ ...approval, var1: tx.orderId });
   assert.equal(tx.status, 'paid');
   assert.deepEqual(tx.actualPaymentMethod, expectedCard);
+  assert.equal(JSON.stringify(tx.rawResponse).includes('private-key'), false);
+  assert.equal(JSON.stringify(tx.rawResponse).includes('private-val'), false);
   const paidAt = tx.paidAt;
   await payapp.handlePayappWebhook({
     ...approval,
     var1: tx.orderId,
     pay_state: '70',
-    cancelprice: '1000',
+    mul_no: '500',
+    orig_mul_no: '99',
+    price: '1000',
     card_quota: '09',
   });
   assert.equal(tx.status, 'partial_cancelled');
@@ -282,7 +332,9 @@ try {
     ...approval,
     var1: tx.orderId,
     pay_state: '70',
-    cancelprice: '1000',
+    mul_no: '500',
+    orig_mul_no: '99',
+    price: '1000',
   });
   assert.equal(
     tx.cancelledAmount,
@@ -312,6 +364,7 @@ try {
     mulNo: '100',
     amount: 1000,
     status: 'pending',
+    sellerId: 'seller',
   });
   rows.set(pending.id, pending);
   await payapp.handlePayappWebhook({
@@ -340,6 +393,7 @@ try {
     ...approval,
     var1: billing.orderId,
     mul_no: '101',
+    price: '1000',
     pay_type: '17',
   });
   assert.deepEqual(
@@ -365,7 +419,7 @@ try {
     'failed charge has no approved snapshot',
   );
   console.log(
-    'PayApp: approval, historical recovery, duplicate/cancellation preservation, pending/failed rejection and billing snapshots passed',
+    'PayApp: approval, historical recovery, duplicate/cancellation preservation, pending/failed rejection, billing snapshots, forged notices and retry on failure passed',
   );
 
   let retrieveCalls = 0;

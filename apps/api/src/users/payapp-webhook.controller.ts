@@ -19,9 +19,12 @@ export class PayappWebhookController {
     try {
       await this.paymentService.handlePayappWebhook(merged);
     } catch (err: any) {
+      // 🔴 삼키고 SUCCESS 를 주지 않는다. 페이앱은 SUCCESS 를 못 받으면 다시 보내므로(5분 간격 10회)
+      //    저장 실패로 진짜 결제 완료를 놓치지 않는다.
       this.logger.error(`[PayApp Webhook] error: ${err?.message}`);
+      throw err;
     }
-    // 페이앱은 200 OK + body 'SUCCESS' 또는 'OK' 기대
+    // 페이앱은 200 OK + body 'SUCCESS' 를 성공으로 본다
     return 'SUCCESS';
   }
 }

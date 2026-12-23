@@ -1,6 +1,7 @@
 import {
   Injectable,
   BadRequestException,
+  ForbiddenException,
   NotFoundException,
   Logger,
 } from '@nestjs/common';
@@ -23,6 +24,7 @@ import { User } from './entities/user.entity.js';
 import { firstValueFrom } from 'rxjs';
 import * as qs from 'querystring';
 import { generateOrderId } from '../common/utils/id.util.js';
+import { secretEquals } from '../common/utils/secret.util.js';
 import { approvedPayappMetadata, mergePaymentMetadata, payappPaymentMetadata } from './payment-metadata.js';
 
 @Injectable()
@@ -893,11 +895,45 @@ export class PaymentService {
   }
 
   // ── PayApp 웹훅 처리 ──────────────────────────────────────────────────────
+  /**
+   * 알림이 이 거래에 대해 페이앱이 보낸 것인지 확인한다. 아니면 던진다(= 페이앱이 다시 보낸다).
+   *
+   * 🔴 알림 주소는 공개돼 있어 누구나 부를 수 있다. 판매자의 연동 KEY·VALUE 는 페이앱과 우리만 안다.
+   *    결제 완료는 주문번호·거래번호·금액까지 전부 우리 기록과 같아야 받는다.
+   */
+  private async assertGenuinePayappNotice(tx: PaymentTransaction, body: Record<string, any>) {
+    const reject = (reason: string): never => {
+      this.logger.warn(`[PayApp Webhook] 거부(${reason}): orderId=${tx.orderId} pay_state=${body.pay_state}`);
+      throw new ForbiddenException('페이앱 알림을 확인할 수 없습니다.');
+    };
+
+    const seller = tx.sellerId ? await this.sellerRepo.findOneBy({ id: tx.sellerId }) : null;
+    if (
+      !seller ||
+      body.userid !== seller.sellerId ||
+      !secretEquals(body.linkkey, seller.linkKey) ||
+      !secretEquals(body.linkval, seller.linkVal)
+    ) {
+      reject('판매자 비밀값 불일치');
+    }
+
+    if (body.var1 && body.var1 !== tx.orderId) reject('주문번호 불일치');
+    // 부분취소는 mul_no 가 취소 건의 번호이고 원거래 번호는 orig_mul_no 로 온다.
+    // 저장카드 결제는 알림이 우리 저장보다 먼저 올 수 있어 mulNo 가 아직 비어 있을 수 있다.
+    if (tx.mulNo && ![body.mul_no, body.orig_mul_no].includes(tx.mulNo)) reject('거래번호 불일치');
+    if (body.pay_state === '4' && (!body.var1 || Number(body.price) !== tx.amount)) {
+      reject('결제 완료 금액·주문번호 불일치');
+    }
+  }
+
   // 페이앱이 결제/취소 상태 변경 시 호출. mul_no + var1(orderId) 기반으로 트랜잭션 동기화.
   async handlePayappWebhook(body: Record<string, any>) {
-    const mulNo = body.mul_no as string | undefined;
-    const orderId = body.var1 as string | undefined;
-    const payState = body.pay_state as string | undefined;
+    // 폼 전송이라 값은 전부 문자열이다. 배열·객체는 없는 값으로 본다(조회 조건에 그대로 들어간다).
+    const text = (value: unknown) => (typeof value === 'string' && value ? value : undefined);
+    const mulNo = text(body.mul_no);
+    const origMulNo = text(body.orig_mul_no);
+    const orderId = text(body.var1);
+    const payState = text(body.pay_state);
     this.logger.log(`[PayApp Webhook] received: mul_no=${mulNo} pay_state=${payState}`);
 
     if (!mulNo || !payState) {
@@ -906,12 +942,13 @@ export class PaymentService {
     }
 
     const tx = await this.txRepo.findOne({
-      where: orderId ? [{ orderId }, { mulNo }] : [{ mulNo }],
+      where: orderId ? { orderId } : { mulNo: origMulNo ?? mulNo },
     });
     if (!tx) {
       this.logger.warn(`[PayApp Webhook] tx not found: orderId=${orderId} mulNo=${mulNo}`);
       return { ok: true, skipped: true };
     }
+    await this.assertGenuinePayappNotice(tx, body);
 
     // 멱등성: 동일 pay_state 이미 처리된 경우 skip
     const webhookLog = (tx.rawResponse?.webhooks as any[]) || [];
@@ -929,7 +966,9 @@ export class PaymentService {
       this.logger.log(`[PayApp Webhook] duplicate pay_state=${payState}, skip`);
       return { ok: true, skipped: true };
     }
-    const newLog = [...webhookLog, { ...body, receivedAt: new Date().toISOString() }];
+    // 연동 비밀값은 저장하지 않는다 — rawResponse 는 거래 조회 응답에 그대로 나간다
+    const { linkkey: _linkkey, linkval: _linkval, ...notice } = body;
+    const newLog = [...webhookLog, { ...notice, receivedAt: new Date().toISOString() }];
 
     // pay_state 매핑 (참조 프로젝트 기준)
     //  4         결제완료

@@ -1,6 +1,6 @@
 import { UnauthorizedException } from '@nestjs/common';
-import { createHash, timingSafeEqual } from 'node:crypto';
 import { Repository } from 'typeorm';
+import { secretEquals } from '../common/utils/secret.util.js';
 import { OauthClient } from './entities/oauth-client.entity.js';
 
 /**
@@ -16,11 +16,8 @@ export async function verifyClientCredentials(
   clientSecret: unknown,
 ): Promise<OauthClient | null> {
   if (typeof clientId !== 'string' || !clientId) return null;
-  if (typeof clientSecret !== 'string' || !clientSecret) return null;
   const client = await clients.findOneBy({ clientId });
-  const digest = (value: string) => createHash('sha256').update(value).digest();
-  const matches = timingSafeEqual(digest(clientSecret), digest(client?.clientSecret ?? ''));
-  return client?.clientSecret && matches ? client : null;
+  return client && secretEquals(clientSecret, client.clientSecret) ? client : null;
 }
 
 /**

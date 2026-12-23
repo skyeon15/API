@@ -96,6 +96,11 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
             'req.body.apiKey',
             'req.body.apikey',
             'req.body.userid',
+            // 페이앱 알림에 실려 오는 판매자 연동 비밀값(위조 판별에 쓴다)
+            'req.body.linkkey',
+            'req.body.linkval',
+            'req.query.linkkey',
+            'req.query.linkval',
             'req.headers.authorization',
           ],
           censor: '***',
