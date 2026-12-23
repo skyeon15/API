@@ -149,7 +149,7 @@ try {
   response = await http.post('/auth/token').type('form')
     .set('Authorization', basic('paperclip', 'paperclip-secret'))
     .send({ grant_type: 'authorization_code', code, redirect_uri: CALLBACK })
-    .expect(201);
+    .expect(200);
   const tokens = response.body;
   assert.equal(tokens.token_type, 'Bearer');
   assert.equal(tokens.expires_in, 900);
@@ -195,13 +195,13 @@ try {
   response = await http.post('/auth/token').send({
     grant_type: 'authorization_code', code: back.searchParams.get('code'),
     client_id: 'paran-marketing', client_secret: 'marketing-secret', redirect_uri: clients[0].redirectUris[0],
-  }).expect(201);
+  }).expect(200);
   assert.ok(response.body.accessToken && response.body.refreshToken && response.body.idToken);
   assert.equal('nonce' in decode(response.body.idToken.split('.')[1]), false);
   const legacyRefresh = await http.post('/auth/token').send({
     grant_type: 'refresh_token', refresh_token: response.body.refreshToken,
     client_id: 'paran-marketing', client_secret: 'marketing-secret',
-  }).expect(201);
+  }).expect(200);
   assert.ok(legacyRefresh.body.accessToken && legacyRefresh.body.refreshToken);
   assert.equal(legacyRefresh.body.id_token, undefined);
 
@@ -273,7 +273,7 @@ try {
     response = await http.post('/auth/token').send({
       grant_type: 'authorization_code', code: new URL(response.headers.location).searchParams.get('code'),
       client_id: 'paperclip', client_secret: 'paperclip-secret', redirect_uri: CALLBACK,
-    }).expect(201);
+    }).expect(200);
     assert.equal(decode(response.body.idToken.split('.')[0]).alg, 'HS256');
     assert.equal(jwt.verify(response.body.idToken).sub, 'marketing-admin');
   }

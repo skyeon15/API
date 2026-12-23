@@ -1,5 +1,6 @@
 import {
   Controller,
+  HttpCode,
   Post,
   Body,
   Get,
@@ -171,6 +172,8 @@ export class AuthController {
   }
 
   @Post('token')
+  // 표준(RFC 6749 5.1)은 200 이다 — Nest 의 POST 기본값 201 을 그대로 두지 않는다.
+  @HttpCode(200)
   @ApiOperation({
     summary: 'SSO 토큰 교환 (인가 코드 → 토큰)',
     description:
