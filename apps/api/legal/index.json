@@ -6,7 +6,7 @@
       "operator": "파란대나무숲(주)",
       "url": "https://platform.bbforest.net",
       "documents": [
-        { "id": "terms", "title": "이용약관", "kind": "agree" },
+        { "id": "terms", "title": "공통 이용약관", "kind": "agree" },
         { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
       ]
     },

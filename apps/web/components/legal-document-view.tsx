@@ -46,11 +46,23 @@ export function LegalDocumentView({ doc }: { doc: LegalDocument }) {
             [&_ul]:list-disc [&_ul]:pl-5 [&_ul]:space-y-1
             [&_li>ul]:mt-1 [&_li>ol]:mt-1
             [&_a]:underline [&_a]:break-all
-            [&_table]:w-full [&_table]:border-collapse [&_table]:my-3
+            [&_table]:w-full [&_table]:min-w-[32rem] [&_table]:border-collapse [&_table]:my-3
             [&_th]:border [&_th]:bg-muted/60 [&_th]:px-3 [&_th]:py-2 [&_th]:text-left
-            [&_td]:border [&_td]:px-3 [&_td]:py-2 [&_td]:align-top"
+            [&_td]:border [&_td]:px-3 [&_td]:py-2 [&_td]:align-top [&_td]:[overflow-wrap:anywhere]"
         >
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{doc.markdown}</ReactMarkdown>
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={{
+              // 표가 화면보다 넓으면 잘리지 않고 표 안에서만 가로로 넘긴다
+              table: ({ children }) => (
+                <div className="overflow-x-auto">
+                  <table>{children}</table>
+                </div>
+              ),
+            }}
+          >
+            {doc.markdown}
+          </ReactMarkdown>
         </div>
 
         {doc.versions.length > 1 && (

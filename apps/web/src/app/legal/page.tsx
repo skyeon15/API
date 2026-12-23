@@ -50,7 +50,7 @@ export default async function LegalHubPage() {
                     .map((doc) => (
                       <li key={`common-${doc.id}`} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
                         <Link href={`/legal/platform/${doc.id}`} className="font-medium underline">
-                          공통 {doc.title}
+                          {doc.title}
                         </Link>
                         <span className="text-sm text-muted-foreground">
                           {formatLegalDate(doc.currentVersion)} 시행
