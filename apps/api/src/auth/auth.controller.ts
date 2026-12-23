@@ -6,7 +6,9 @@ import {
   Req,
   Res,
   UnauthorizedException,
+  ForbiddenException,
   Query,
+  Headers,
   Param,
   BadRequestException,
   Patch,
@@ -89,6 +91,11 @@ export class AuthController {
     example: 'openid profile email',
   })
   @ApiQuery({ name: 'state', description: 'CSRF 방지용 임의 값 (그대로 반환)' })
+  @ApiQuery({
+    name: 'nonce',
+    required: false,
+    description: '재전송 방지용 임의 값. 보내면 id_token 의 `nonce` 클레임으로 그대로 돌려줍니다',
+  })
   @ApiResponse({
     status: 302,
     description: '로그인 페이지 또는 redirect_uri(code, state 포함)로 리다이렉트',
@@ -99,6 +106,7 @@ export class AuthController {
     @Query('response_type') responseType: string,
     @Query('scope') scope: string,
     @Query('state') state: string,
+    @Query('nonce') nonce: string | undefined,
     @Req() req: any,
     @Res() res: any,
   ) {
@@ -119,6 +127,7 @@ export class AuthController {
       loginUrl.searchParams.set('redirect_uri', redirectUri);
       loginUrl.searchParams.set('scope', scope);
       loginUrl.searchParams.set('state', state);
+      if (nonce) loginUrl.searchParams.set('nonce', nonce);
       return res.redirect(loginUrl.toString());
     }
 
@@ -132,16 +141,33 @@ export class AuthController {
       consentUrl.searchParams.set('redirect_uri', redirectUri);
       consentUrl.searchParams.set('scope', scope);
       consentUrl.searchParams.set('state', state);
+      if (nonce) consentUrl.searchParams.set('nonce', nonce);
       return res.redirect(consentUrl.toString());
     }
 
-    const code = await this.authService.authorize({
-      clientId,
-      redirectUri,
-      scope,
-      userId,
-    });
-    return res.redirect(`${redirectUri}?code=${code}&state=${state}`);
+    let code: string;
+    try {
+      code = await this.authService.authorize({
+        clientId,
+        redirectUri,
+        scope,
+        userId,
+        nonce,
+      });
+    } catch (error) {
+      // 통과 요건(서비스 관리자)을 못 채운 회원. 브라우저 흐름이라 JSON 오류 대신 안내 화면으로 보낸다.
+      // 서비스로 되돌려보내지 않는다 — 기성 도구는 사유 없는 오류 화면만 띄운다.
+      if (!(error instanceof ForbiddenException)) throw error;
+      const deniedUrl = new URL(`${CONFIG.WEB_URL}/denied`);
+      deniedUrl.searchParams.set('client_id', clientId);
+      return res.redirect(deniedUrl.toString());
+    }
+    // 🔴 state 는 인코딩해서 돌려준다. 쿼리로 받을 때 이미 디코딩된 값이라 그대로 붙이면
+    //    `+`·`=`·`&` 가 든 state(기성 OIDC 클라이언트가 흔히 쓴다)가 깨져 서비스 쪽 검증이 실패한다.
+    const back =
+      `${redirectUri}${redirectUri.includes('?') ? '&' : '?'}code=${code}` +
+      (state === undefined ? '' : `&state=${encodeURIComponent(state)}`);
+    return res.redirect(back);
   }
 
   @Post('token')
@@ -149,8 +175,9 @@ export class AuthController {
     summary: 'SSO 토큰 교환 (인가 코드 → 토큰)',
     description:
       '`client_secret`이 필요하므로 반드시 서비스 백엔드에서 호출하세요. ' +
-      '응답 키는 OAuth2 표준(access_token)이 아닌 camelCase(accessToken)이므로 ' +
-      '기성 OAuth 클라이언트 라이브러리 대신 직접 HTTP 호출로 연동해야 합니다.',
+      '본문은 JSON 과 `application/x-www-form-urlencoded` 를 모두 받고, 클라이언트 인증은 ' +
+      '본문의 `client_id`·`client_secret` 또는 `Authorization: Basic` 헤더로 합니다. ' +
+      '응답에는 camelCase(accessToken)와 OAuth2 표준 snake_case(access_token) 키가 함께 들어 있습니다.',
   })
   @ApiBody({ type: SsoTokenRequestDto })
   @ApiOkResponse({ type: SsoTokenResponseDto })
@@ -161,24 +188,59 @@ export class AuthController {
     @Body('client_secret') clientSecret: string,
     @Body('redirect_uri') redirectUri: string,
     @Body('refresh_token') refreshToken: string,
+    @Headers('authorization') authorization?: string,
   ) {
+    // 기성 OIDC 클라이언트는 자격 증명을 본문 대신 Basic 헤더로 보내기도 한다(RFC 6749 2.3.1).
+    // 본문에 있으면 본문이 우선이다 — 기존 연동 서비스는 전부 본문으로 보낸다.
+    if (!clientSecret && authorization?.startsWith('Basic ')) {
+      const credentials = Buffer.from(authorization.slice(6), 'base64').toString('utf8');
+      const separator = credentials.indexOf(':');
+      if (separator > 0) {
+        clientId = credentials.slice(0, separator);
+        clientSecret = credentials.slice(separator + 1);
+      }
+    }
     // 연동 서비스가 사용자 자격을 이어 가는 길. 액세스 토큰이 15분이라 이게 없으면
     // 로그인 15분 뒤부터 그 서비스는 사용자 토큰이 필요한 API 를 전부 잃는다.
     if (grantType === 'refresh_token') {
-      return this.authService.refreshSsoToken(
-        refreshToken,
-        clientId,
-        clientSecret,
+      return this.withStandardTokenKeys(
+        await this.authService.refreshSsoToken(
+          refreshToken,
+          clientId,
+          clientSecret,
+        ),
       );
     }
     if (grantType !== 'authorization_code')
       throw new BadRequestException('Unsupported grant type');
-    return this.authService.exchangeCode(
-      code,
-      clientId,
-      clientSecret,
-      redirectUri,
+    return this.withStandardTokenKeys(
+      await this.authService.exchangeCode(
+        code,
+        clientId,
+        clientSecret,
+        redirectUri,
+      ),
     );
+  }
+
+  /**
+   * 토큰 응답에 OAuth2 표준 키를 덧붙인다(RFC 6749 5.1, OIDC Core 3.1.3.3).
+   * 기존 연동 서비스가 읽는 camelCase 키는 그대로 두고, 표준을 전제한 기성 클라이언트가
+   * 읽을 snake_case 키를 같은 값으로 함께 싣는다.
+   */
+  private withStandardTokenKeys(tokens: {
+    accessToken: string;
+    refreshToken: string;
+    idToken?: string;
+  }) {
+    return {
+      ...tokens,
+      access_token: tokens.accessToken,
+      token_type: 'Bearer',
+      expires_in: 15 * 60, // issueAccessToken 의 수명과 같다
+      refresh_token: tokens.refreshToken,
+      ...(tokens.idToken ? { id_token: tokens.idToken } : {}),
+    };
   }
 
   @Get('userinfo')

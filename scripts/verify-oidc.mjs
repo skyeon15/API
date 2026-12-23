@@ -1,0 +1,287 @@
+// Exercise the OIDC surface a stock relying party (Cloudflare Access) uses, over real HTTP:
+// authorize -> token -> verify the id_token against /auth/jwks, plus the per-client access requirement.
+// Repositories and Redis are in-memory fixtures; no credentials, database or network are used.
+import 'reflect-metadata';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createPublicKey, generateKeyPairSync, verify as verifySignature } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Test } from '@nestjs/testing';
+import { JwtModule, JwtService } from '@nestjs/jwt';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import cookieParser from 'cookie-parser';
+import request from 'supertest';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const require = createRequire(import.meta.url);
+const output = mkdtempSync(path.join(root, '.verify-oidc-'));
+const SECRET = 'local-oidc-test-secret';
+const CALLBACK = 'https://team.cloudflareaccess.com/cdn-cgi/access/callback';
+let app;
+try {
+  execFileSync(process.execPath, [
+    require.resolve('typescript/lib/tsc.js'),
+    '-p', 'apps/api/tsconfig.build.json',
+    '--outDir', output,
+    '--incremental', 'false',
+  ], { cwd: root, stdio: 'inherit' });
+  writeFileSync(path.join(output, 'package.json'), JSON.stringify({ type: 'module' }));
+  const compiled = (file) => import(pathToFileURL(path.join(output, file)).href);
+
+  process.env.API_WEB_URL = 'https://platform.example';
+  delete process.env.API_OIDC_ISSUER;
+  const { AuthController } = await compiled('auth/auth.controller.js');
+  const { OidcDiscoveryController } = await compiled('auth/oidc-discovery.controller.js');
+  const { IdTokenKeyService } = await compiled('auth/id-token-key.service.js');
+  const { LegalConsentsService } = await compiled('legal/legal-consents.service.js');
+  const { AuthService } = await compiled('auth/auth.service.js');
+  const { OauthClient } = await compiled('auth/entities/oauth-client.entity.js');
+  const { OauthGrant } = await compiled('auth/entities/oauth-grant.entity.js');
+  const { OauthClientAdmin } = await compiled('auth/entities/oauth-client-admin.entity.js');
+  const { OauthClientAccess } = await compiled('auth/entities/oauth-client-access.entity.js');
+  const { RefreshToken } = await compiled('auth/entities/refresh-token.entity.js');
+  const { UserSocialAccount } = await compiled('auth/entities/user-social-account.entity.js');
+  const { User } = await compiled('users/entities/user.entity.js');
+
+  // ── Fixtures ───────────────────────────────────────────────────────────
+  const matches = (row, where) => Object.entries(where).every(([key, value]) => row[key] === value);
+  const users = [
+    { id: 'marketing-admin', name: '관리자', email: 'admin@example.test', status: 'ACTIVE' },
+    { id: 'outsider', name: '외부인', email: 'outsider@example.test', status: 'ACTIVE' },
+  ];
+  const clients = [
+    { clientId: 'paran-marketing', clientSecret: 'marketing-secret', redirectUris: ['https://mkt.example/api/auth/callback'], requiredAdminOf: null },
+    { clientId: 'paperclip', clientSecret: 'paperclip-secret', redirectUris: [CALLBACK], requiredAdminOf: 'paran-marketing' },
+  ];
+  let admins;
+  const refreshTokens = [];
+  const kv = new Map();
+  const redis = {
+    set: async (key, value) => { kv.set(key, value); },
+    get: async (key) => kv.get(key) ?? null,
+    del: async (key) => { kv.delete(key); },
+  };
+  const userRepo = { findOneBy: async (where) => users.find(u => matches(u, where)) ?? null };
+  const clientRepo = { findOneBy: async (where) => clients.find(c => matches(c, where)) ?? null };
+  const grantRepo = { findOneBy: async () => null, create: (data) => ({ ...data, save: async () => {} }) };
+  const adminRepo = { countBy: async (where) => admins.filter(a => matches(a, where)).length };
+  const refreshRepo = {
+    create: (data) => data,
+    save: async (data) => { refreshTokens.push(data); return data; },
+    findOne: async ({ where }) => refreshTokens.find(t => t.token === where.token) ?? null,
+    remove: async (row) => { refreshTokens.splice(refreshTokens.indexOf(row), 1); },
+  };
+  const jwt = new JwtService({ secret: SECRET });
+  const session = (id) => `access_token=${jwt.sign({ sub: id })}`;
+
+  /** Boot the HTTP app with the given value of API_OIDC_PRIVATE_KEY (undefined = unset). */
+  const boot = async (privateKeyEnv) => {
+    await app?.close();
+    if (privateKeyEnv === undefined) delete process.env.API_OIDC_PRIVATE_KEY;
+    else process.env.API_OIDC_PRIVATE_KEY = privateKeyEnv;
+    admins = [{ clientId: 'paran-marketing', userId: 'marketing-admin' }];
+    refreshTokens.length = 0;
+    kv.clear();
+    // The services are resolved by Nest, as in the real module: a constructor Nest cannot wire fails here.
+    const module = await Test.createTestingModule({
+      imports: [JwtModule.register({ secret: SECRET })],
+      controllers: [AuthController, OidcDiscoveryController],
+      providers: [
+        AuthService,
+        IdTokenKeyService,
+        { provide: getRepositoryToken(User), useValue: userRepo },
+        { provide: getRepositoryToken(RefreshToken), useValue: refreshRepo },
+        { provide: getRepositoryToken(UserSocialAccount), useValue: {} },
+        { provide: getRepositoryToken(OauthClient), useValue: clientRepo },
+        { provide: getRepositoryToken(OauthGrant), useValue: grantRepo },
+        { provide: getRepositoryToken(OauthClientAdmin), useValue: adminRepo },
+        { provide: getRepositoryToken(OauthClientAccess), useValue: { countBy: async () => 0 } },
+        { provide: 'REDIS_CLIENT', useValue: redis },
+        { provide: LegalConsentsService, useValue: { marketingPromptFor: async () => null, marketingState: async () => null } },
+      ],
+    }).compile();
+    app = module.createNestApplication({ logger: false });
+    app.use(cookieParser());
+    await app.init();
+    return request(app.getHttpServer());
+  };
+  const authorize = (http, { client = 'paperclip', redirectUri = CALLBACK, user, ...extra }) => {
+    const req = http.get('/auth/authorize').query({
+      client_id: client, redirect_uri: redirectUri, response_type: 'code', scope: 'openid email profile', ...extra,
+    });
+    return user ? req.set('Cookie', session(user)) : req;
+  };
+  const basic = (id, secret) => `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`;
+  const decode = (part) => JSON.parse(Buffer.from(part, 'base64url').toString('utf8'));
+  /** Verify a JWT the way a relying party does: pick the JWKS key by `kid`, check the RS256 signature. */
+  const verifyWithJwks = (token, jwks) => {
+    const [header, payload, signature] = token.split('.');
+    const { alg, kid } = decode(header);
+    assert.equal(alg, 'RS256');
+    const jwk = jwks.keys.find(key => key.kid === kid);
+    assert.ok(jwk, 'id_token kid must be published in JWKS');
+    return verifySignature(
+      'RSA-SHA256', Buffer.from(`${header}.${payload}`),
+      createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(signature, 'base64url'),
+    );
+  };
+
+  // ── RS256: authorize -> token -> JWKS ──────────────────────────────────
+  const rsa = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const pem = rsa.privateKey.export({ type: 'pkcs8', format: 'pem' });
+  let http = await boot(pem);
+
+  // A state with characters that must be re-encoded on the way back, and a nonce.
+  const state = 'a+b/c=d&e f';
+  let response = await authorize(http, { user: 'marketing-admin', state, nonce: 'n-0S6_WzA2Mj' }).expect(302);
+  let back = new URL(response.headers.location);
+  assert.equal(`${back.origin}${back.pathname}`, CALLBACK);
+  assert.equal(back.searchParams.get('state'), state, 'state must round-trip unchanged');
+  const code = back.searchParams.get('code');
+  assert.ok(code);
+
+  // Stock clients post a form and authenticate with HTTP Basic.
+  response = await http.post('/auth/token').type('form')
+    .set('Authorization', basic('paperclip', 'paperclip-secret'))
+    .send({ grant_type: 'authorization_code', code, redirect_uri: CALLBACK })
+    .expect(201);
+  const tokens = response.body;
+  assert.equal(tokens.token_type, 'Bearer');
+  assert.equal(tokens.expires_in, 900);
+  assert.ok(tokens.id_token && tokens.access_token && tokens.refresh_token);
+  // Existing integrations read the camelCase keys: same values, still present.
+  assert.equal(tokens.idToken, tokens.id_token);
+  assert.equal(tokens.accessToken, tokens.access_token);
+  assert.equal(tokens.refreshToken, tokens.refresh_token);
+
+  const jwks = (await http.get('/auth/jwks').expect(200)).body;
+  assert.equal(jwks.keys.length, 1);
+  assert.deepEqual(Object.keys(jwks.keys[0]).sort(), ['alg', 'e', 'kid', 'kty', 'n', 'use'], 'JWKS must hold public parts only');
+  assert.equal(verifyWithJwks(tokens.id_token, jwks), true, 'id_token must verify against JWKS');
+  const tampered = tokens.id_token.split('.');
+  tampered[1] = Buffer.from(JSON.stringify({ ...decode(tampered[1]), sub: 'outsider' })).toString('base64url');
+  assert.equal(verifyWithJwks(tampered.join('.'), jwks), false, 'a modified id_token must not verify');
+  const stranger = generateKeyPairSync('rsa', { modulusLength: 2048 }).publicKey.export({ format: 'jwk' });
+  assert.equal(verifyWithJwks(tokens.id_token, { keys: [{ ...stranger, kid: jwks.keys[0].kid }] }), false);
+
+  const claims = decode(tokens.id_token.split('.')[1]);
+  assert.equal(claims.iss, 'https://platform.example/api');
+  assert.equal(claims.aud, 'paperclip');
+  assert.equal(claims.sub, 'marketing-admin');
+  assert.equal(claims.email, 'admin@example.test');
+  assert.equal(claims.name, '관리자');
+  assert.equal(claims.nonce, 'n-0S6_WzA2Mj');
+  assert.equal(claims.exp - claims.iat, 3600);
+
+  // The id_token is not a platform credential: the platform secret does not verify it, cookies reject it.
+  assert.throws(() => jwt.verify(tokens.id_token));
+  await http.get('/auth/me').set('Cookie', `access_token=${tokens.id_token}`).expect(401);
+  // The access token is unchanged (HS256, platform secret) and still opens userinfo.
+  assert.equal(decode(tokens.access_token.split('.')[0]).alg, 'HS256');
+  response = await http.get('/auth/userinfo').set('Authorization', `Bearer ${tokens.access_token}`).expect(200);
+  assert.equal(response.body.email, 'admin@example.test');
+  // The code is single-use.
+  await http.post('/auth/token').type('form').set('Authorization', basic('paperclip', 'paperclip-secret'))
+    .send({ grant_type: 'authorization_code', code, redirect_uri: CALLBACK }).expect(400);
+
+  // Existing integrations: JSON body, secret in the body, no nonce, no id_token `nonce` claim.
+  response = await authorize(http, { client: 'paran-marketing', redirectUri: clients[0].redirectUris[0], user: 'outsider', state: 'plain' }).expect(302);
+  back = new URL(response.headers.location);
+  response = await http.post('/auth/token').send({
+    grant_type: 'authorization_code', code: back.searchParams.get('code'),
+    client_id: 'paran-marketing', client_secret: 'marketing-secret', redirect_uri: clients[0].redirectUris[0],
+  }).expect(201);
+  assert.ok(response.body.accessToken && response.body.refreshToken && response.body.idToken);
+  assert.equal('nonce' in decode(response.body.idToken.split('.')[1]), false);
+  const legacyRefresh = await http.post('/auth/token').send({
+    grant_type: 'refresh_token', refresh_token: response.body.refreshToken,
+    client_id: 'paran-marketing', client_secret: 'marketing-secret',
+  }).expect(201);
+  assert.ok(legacyRefresh.body.accessToken && legacyRefresh.body.refreshToken);
+  assert.equal(legacyRefresh.body.id_token, undefined);
+
+  // Client authentication still fails closed, on both paths.
+  for (const send of [
+    (req) => req.set('Authorization', basic('paperclip', 'wrong')),
+    (req) => req.set('Authorization', basic('paperclip', 'marketing-secret')),
+    (req) => req.send({ client_id: 'paperclip', client_secret: 'wrong' }),
+    (req) => req,
+  ]) {
+    await send(http.post('/auth/token').type('form').send({ grant_type: 'authorization_code', code: 'x', redirect_uri: CALLBACK })).expect(401);
+  }
+
+  // ── Access requirement: only administrators of the named service pass ──
+  kv.clear();
+  response = await authorize(http, { user: 'outsider', state: 's' }).expect(302);
+  assert.equal(response.headers.location, 'https://platform.example/denied?client_id=paperclip');
+  assert.equal(kv.size, 0, 'no code may be issued to a member without the permission');
+  // Not signed in: the login screen keeps the nonce so it survives the round trip.
+  response = await authorize(http, { state: 's', nonce: 'keep-me' }).expect(302);
+  const login = new URL(response.headers.location);
+  assert.equal(login.pathname, '/login');
+  assert.equal(login.searchParams.get('nonce'), 'keep-me');
+  // Permission removed between authorize and token: the code no longer redeems.
+  response = await authorize(http, { user: 'marketing-admin', state: 's' }).expect(302);
+  admins = [];
+  await http.post('/auth/token').type('form').set('Authorization', basic('paperclip', 'paperclip-secret'))
+    .send({ grant_type: 'authorization_code', code: new URL(response.headers.location).searchParams.get('code'), redirect_uri: CALLBACK })
+    .expect(403);
+  // ...and neither does a refresh token issued earlier.
+  await http.post('/auth/token').type('form').set('Authorization', basic('paperclip', 'paperclip-secret'))
+    .send({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token }).expect(403);
+  // Being an administrator of the gated client itself is not the requirement.
+  admins = [{ clientId: 'paperclip', userId: 'outsider' }];
+  response = await authorize(http, { user: 'outsider', state: 's' }).expect(302);
+  assert.ok(response.headers.location.startsWith('https://platform.example/denied'));
+
+  // ── Discovery ──────────────────────────────────────────────────────────
+  const discovery = (await http.get('/.well-known/openid-configuration').expect(200)).body;
+  assert.equal(discovery.issuer, claims.iss);
+  assert.equal(discovery.authorization_endpoint, 'https://platform.example/api/auth/authorize');
+  assert.equal(discovery.token_endpoint, 'https://platform.example/api/auth/token');
+  assert.equal(discovery.jwks_uri, 'https://platform.example/api/auth/jwks');
+  assert.deepEqual(discovery.id_token_signing_alg_values_supported, ['RS256']);
+
+  // ── Key formats: escaped newlines and base64-wrapped PEM give the same key ──
+  const kid = jwks.keys[0].kid;
+  for (const value of [pem.replace(/\n/g, '\\n'), Buffer.from(pem).toString('base64'), rsa.privateKey.export({ type: 'pkcs1', format: 'pem' })]) {
+    http = await boot(value);
+    assert.equal((await http.get('/auth/jwks')).body.keys[0]?.kid, kid);
+  }
+
+  // ── No key / unreadable key: previous behaviour (HS256), empty JWKS ────
+  const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  for (const value of [undefined, '', 'not a key', ec]) {
+    http = await boot(value);
+    assert.deepEqual((await http.get('/auth/jwks').expect(200)).body, { keys: [] });
+    assert.deepEqual((await http.get('/.well-known/openid-configuration')).body.id_token_signing_alg_values_supported, ['HS256']);
+    response = await authorize(http, { user: 'marketing-admin', state: 's' }).expect(302);
+    response = await http.post('/auth/token').send({
+      grant_type: 'authorization_code', code: new URL(response.headers.location).searchParams.get('code'),
+      client_id: 'paperclip', client_secret: 'paperclip-secret', redirect_uri: CALLBACK,
+    }).expect(201);
+    assert.equal(decode(response.body.idToken.split('.')[0]).alg, 'HS256');
+    assert.equal(jwt.verify(response.body.idToken).sub, 'marketing-admin');
+  }
+
+  // ── Web: the login/register/consent screens carry the nonce back to authorize ──
+  const ts = require('typescript');
+  const helper = path.join(output, 'auth-redirect.mjs');
+  writeFileSync(helper, ts.transpileModule(readFileSync(path.join(root, 'apps/web/lib/auth-redirect.ts'), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText);
+  const { resolvePostAuthDestination } = await import(pathToFileURL(helper).href);
+  const params = (extra) => new URLSearchParams({ client_id: 'paperclip', redirect_uri: CALLBACK, scope: 'openid email', state: 's', ...extra });
+  const withNonce = new URL(resolvePostAuthDestination(params({ nonce: 'keep-me' }), '/api').external, 'https://platform.example');
+  assert.equal(withNonce.pathname, '/api/auth/authorize');
+  assert.equal(withNonce.searchParams.get('nonce'), 'keep-me');
+  assert.equal(new URL(resolvePostAuthDestination(params({}), '/api').external, 'https://platform.example').searchParams.has('nonce'), false);
+
+  console.log('OIDC: RS256 id_token verifies against JWKS, tamper/foreign key rejected, nonce/state/claims, Basic+form and JSON+body clients, snake_case+camelCase keys, id_token is not a session, access requirement at authorize/token/refresh, discovery, key formats, HS256 fallback passed.');
+} finally {
+  await app?.close();
+  rmSync(output, { recursive: true, force: true });
+}

@@ -29,6 +29,9 @@ export function resolvePostAuthDestination(
       scope,
       state,
     });
+    // OIDC nonce — 서비스가 보냈으면 로그인·가입·동의 화면을 거쳐도 그대로 돌려줘야 한다
+    const nonce = params.get('nonce');
+    if (nonce) query.set('nonce', nonce);
     return { external: `${apiBase}/auth/authorize?${query.toString()}` };
   }
 
