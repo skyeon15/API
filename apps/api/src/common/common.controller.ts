@@ -11,7 +11,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { TimeService } from './time.service.js';
-import axios from 'axios';
+import { publicFetch } from './utils/public-fetch.util.js';
 import { Service } from './decorators/service.decorator.js';
 import { ApiKeyGuard } from './guards/api-key.guard.js';
 import {
@@ -94,7 +94,12 @@ export class CommonController {
     this.logger.log(`시간 조회 요청: ${url}`);
 
     try {
-      const response = await axios.get(`https://${url}`);
+      const response = await publicFetch(`https://${url}`, {
+        signal: AbortSignal.timeout(10_000),
+      });
+      // 필요한 것은 응답 헤더뿐이라 본문은 받지 않는다
+      await response.body?.cancel();
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return {
         status: '정상',
         url: url,
@@ -103,7 +108,7 @@ export class CommonController {
         utc_offset: 'UTC+09:00',
         url_datetime: this.timeService.format(
           'YYYY-MM-DD hh:mm:ss.CCC',
-          response.headers.date,
+          response.headers.get('date') ?? undefined,
         ),
         server_datetime: this.timeService.format('YYYY-MM-DD hh:mm:ss.CCC'),
         latency: new Date().getTime() - send + 'ms',

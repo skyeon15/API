@@ -12,6 +12,7 @@ import {
   ServiceWebhookEvent,
 } from './entities/service-webhook.entity.js';
 import { PaymentTransaction } from './entities/payment-transaction.entity.js';
+import { isInternalHost, publicFetch } from '../common/utils/public-fetch.util.js';
 
 /** 재시도 간격(ms). 첫 시도는 즉시 */
 const RETRY_DELAYS_MS = [0, 5_000, 30_000];
@@ -177,6 +178,9 @@ export class ServiceWebhookService {
     if (parsed.protocol !== 'https:') {
       throw new BadRequestException('콜백 주소는 https 여야 합니다.');
     }
+    if (isInternalHost(parsed.hostname)) {
+      throw new BadRequestException('내부 주소는 콜백 주소로 쓸 수 없습니다.');
+    }
     const events = (body.events ?? []).filter((e) => allowedEvents.includes(e));
     if ((body.events?.length ?? 0) !== events.length) {
       throw new BadRequestException(
@@ -216,7 +220,7 @@ export class ServiceWebhookService {
       if (delay) await new Promise((r) => setTimeout(r, delay));
       const timestampSec = Math.floor(Date.now() / 1000);
       try {
-        const res = await fetch(hook.url, {
+        const res = await publicFetch(hook.url, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',

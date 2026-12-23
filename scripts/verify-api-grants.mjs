@@ -35,7 +35,7 @@ try {
   Object.assign(process.env, {
     API_DB_HOST: '127.0.0.1', API_DB_PORT: portOf(pg, 5432), API_DB_NAME: 'pds', API_DB_USER: 'postgres', API_DB_PASSWORD: 't',
     API_REDIS_HOST: '127.0.0.1', API_REDIS_PORT: portOf(redis, 6379), API_REDIS_USERNAME: '', API_REDIS_PASSWORD: '', API_REDIS_DB: '0',
-    API_JWT_SECRET: 'grants-test-secret', API_STRIPE_SECRET_KEY: 'sk_test_unused', API_WEB_URL: 'https://platform.example',
+    API_JWT_SECRET: 'grants-test-secret-at-least-32-characters', API_STRIPE_SECRET_KEY: 'sk_test_unused', API_WEB_URL: 'https://platform.example',
   });
 
   execFileSync(process.execPath, [require.resolve('typescript/lib/tsc.js'), '-p', 'apps/api/tsconfig.build.json',
@@ -76,7 +76,7 @@ try {
   app.use(cookieParser());
   await app.init();
   const http = request(app.getHttpServer());
-  const jwt = new JwtService({ secret: 'grants-test-secret' });
+  const jwt = new JwtService({ secret: 'grants-test-secret-at-least-32-characters' });
   const session = (sub) => `access_token=${jwt.sign({ sub })}`;
   const sso = (sub) => `access_token=${jwt.sign({ sub, typ: 'sso', aud: 'store', scope: 'openid' })}`;
   const call = (method, url, { cookie, key, body } = {}) => {
