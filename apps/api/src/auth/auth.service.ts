@@ -23,6 +23,8 @@ import {
 import { OauthClient } from './entities/oauth-client.entity.js';
 import { OauthGrant, GrantStatus } from './entities/oauth-grant.entity.js';
 import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
+import { OauthClientAccess } from './entities/oauth-client-access.entity.js';
+import { IdTokenKeyService, oidcIssuer } from './id-token-key.service.js';
 import { parsePhone } from '../common/utils/phone.util.js';
 import {
   SSO_TOKEN_TYPE,
@@ -47,6 +49,9 @@ const SELF_EDITABLE_PROFILE_FIELDS = [
   'company',
 ] as const satisfies readonly (keyof User)[];
 
+/** 관리자·접근 허용 명단은 칸이 같아(clientId·userId·createdAt) 같은 함수로 다룬다. */
+type ClientUserRepo = Repository<OauthClientAdmin | OauthClientAccess>;
+
 @Injectable()
 export class AuthService {
   constructor(
@@ -65,6 +70,9 @@ export class AuthService {
     private readonly jwtService: JwtService,
     @Inject('REDIS_CLIENT')
     private readonly redis: Redis,
+    private readonly idTokenKeys: IdTokenKeyService,
+    @InjectRepository(OauthClientAccess)
+    private readonly clientAccessRepo: Repository<OauthClientAccess>,
   ) {}
 
   // --- OIDC Core Methods ---
@@ -74,6 +82,7 @@ export class AuthService {
     redirectUri: string;
     scope: string;
     userId: string;
+    nonce?: string;
   }) {
     const client = await this.oauthClientRepo.findOneBy({
       clientId: params.clientId,
@@ -87,6 +96,7 @@ export class AuthService {
 
     // 세션 쿠키(15분)가 남아 있어도 탈퇴·차단 뒤에는 연동 서비스에 코드를 내주지 않는다.
     this.assertActive(await this.getUserById(params.userId));
+    await this.assertClientAccess(client, params.userId);
 
     const code = randomBytes(20).toString('hex');
     const codeData = JSON.stringify({
@@ -94,6 +104,8 @@ export class AuthService {
       clientId: params.clientId,
       scope: params.scope,
       redirectUri: params.redirectUri,
+      // OIDC Core 3.1.2.1: 인가 요청에 nonce 가 있으면 id_token 에 그대로 실어야 한다
+      nonce: params.nonce || undefined,
     });
 
     await this.redis.set(`auth_code:${code}`, codeData, 'EX', 300); // 5분 만료
@@ -131,6 +143,8 @@ export class AuthService {
 
     const user = await this.getUserById(codeData.userId);
     this.assertActive(user);
+    // 코드를 받은 뒤 5분 사이에 권한이 빠졌을 수 있다
+    await this.assertClientAccess(client, user.id);
     // 연동 서비스에 나가는 토큰은 세션 토큰과 구분돼야 한다 — 표식이 없으면 이 토큰을
     // 쿠키에 실어 본인 전용 API 를 호출할 수 있다(scope 우회).
     const accessToken = this.issueAccessToken(user.id, {
@@ -138,7 +152,12 @@ export class AuthService {
       scope: codeData.scope,
     });
     const refreshToken = await this.issueRefreshToken(user.id, clientId);
-    const idToken = this.issueIdToken(user, clientId, codeData.scope);
+    const idToken = this.issueIdToken(
+      user,
+      clientId,
+      codeData.scope,
+      codeData.nonce,
+    );
 
     // 기록 및 연결 업데이트
     await this.updateGrant(user.id, clientId, codeData.scope);
@@ -146,11 +165,17 @@ export class AuthService {
     return { accessToken, refreshToken, idToken };
   }
 
-  private issueIdToken(user: User, clientId: string, scope: string): string {
+  private issueIdToken(
+    user: User,
+    clientId: string,
+    scope: string,
+    nonce?: string,
+  ): string {
     const payload: any = {
-      iss: 'https://gaon.bbforest.net', // 내 인증 서버 주소
+      iss: oidcIssuer(),
       sub: user.id,
       aud: clientId,
+      ...(nonce ? { nonce } : {}),
       // 🔴 iat·exp 를 여기서 넣지 않는다. JwtModule 이 signOptions.expiresIn 을 붙이는데
       //    payload 에 exp 가 이미 있으면 jsonwebtoken 이 던진다
       //    (Bad "options.expiresIn" option the payload already has an "exp" property).
@@ -160,7 +185,8 @@ export class AuthService {
     Object.assign(payload, this.buildScopedClaims(user, scope));
 
     // id_token 은 1시간. issueAccessToken(15분)과 따로 정한다.
-    return this.jwtService.sign(payload, { expiresIn: '1h' });
+    // 서명은 공개키 방식(RS256) — 연동 서비스가 `/auth/jwks` 의 공개키로 검증한다.
+    return this.idTokenKeys.sign(payload, '1h');
   }
 
   /**
@@ -208,19 +234,43 @@ export class AuthService {
 
   /**
    * SSO userinfo. 토큰에 실린 scope 만큼만 내려주고, 그 서비스의 관리자인지도 함께 알려준다.
+   * `hasServiceAccess` 는 «관리자이거나 접근 허용 목록에 있음» 하나로만 정한다 —
+   * 클라이언트의 `requireApproval` 이 꺼져 있다고 true 가 되지 않는다(기본 닫힘).
    */
   async getUserinfo(payload: AccessTokenPayload) {
     const user = await this.getUserById(payload.sub);
     // 표식 없는 예전 토큰(배포 직전 발급분)은 scope 를 모른다 — 종전 동작으로 둔다.
     const scope = payload.scope ?? 'profile email';
+    const isServiceAdmin = payload.aud
+      ? await this.isClientAdmin(payload.aud, user.id)
+      : false;
 
     return {
       sub: user.id,
       ...this.buildScopedClaims(user, scope),
-      isServiceAdmin: payload.aud
-        ? await this.isClientAdmin(payload.aud, user.id)
-        : false,
+      isServiceAdmin,
+      hasServiceAccess:
+        isServiceAdmin ||
+        (payload.aud
+          ? await this.hasClientAccess(payload.aud, user.id)
+          : false),
     };
+  }
+
+  /**
+   * 통과 요건이 걸린 클라이언트면 요건을 채운 회원만 지나간다.
+   *
+   * `oauth_clients.requiredAdminOf` 에 서비스(clientId)가 적혀 있으면 **그 서비스의 관리자**
+   * (`oauth_client_admins`)만 이 클라이언트로 로그인할 수 있다. 자체 권한 화면이 없는 기성
+   * 도구(Cloudflare Access 뒤의 사내 도구 등)를 «저 서비스 관리자만» 쓰게 할 때 쓴다 —
+   * 그런 도구는 userinfo 의 `isServiceAdmin` 을 보고 스스로 막지 못한다.
+   * 자기 clientId 를 적으면 그 클라이언트의 관리자 명단이 곧 출입 명단이 된다.
+   */
+  private async assertClientAccess(client: OauthClient, userId: string) {
+    if (!client.requiredAdminOf) return;
+    if (!(await this.isClientAdmin(client.requiredAdminOf, userId))) {
+      throw new ForbiddenException('이 서비스를 이용할 권한이 없습니다.');
+    }
   }
 
   // --- 서비스(SSO 클라이언트)별 관리자 ---
@@ -231,7 +281,45 @@ export class AuthService {
   }
 
   async listClientAdmins(clientId: string) {
-    const rows = await this.clientAdminRepo.find({
+    return this.listClientUsers(this.clientAdminRepo, clientId);
+  }
+
+  async addClientAdmin(
+    clientId: string,
+    target: { userId?: string; email?: string },
+  ) {
+    return this.addClientUser(this.clientAdminRepo, clientId, target);
+  }
+
+  async removeClientAdmin(clientId: string, userId: string) {
+    return this.removeClientUser(this.clientAdminRepo, clientId, userId);
+  }
+
+  // --- 서비스(SSO 클라이언트)별 접근 허용 ---
+  // 관리자와 같은 모양의 명단이라 아래 공용 함수를 함께 쓴다.
+
+  /** 접근 허용 목록에 있는지. 관리자 여부는 따로 본다(`hasServiceAccess` = 둘 중 하나). */
+  async hasClientAccess(clientId: string, userId: string): Promise<boolean> {
+    return (await this.clientAccessRepo.countBy({ clientId, userId })) > 0;
+  }
+
+  async listClientAccess(clientId: string) {
+    return this.listClientUsers(this.clientAccessRepo, clientId);
+  }
+
+  async addClientAccess(
+    clientId: string,
+    target: { userId?: string; email?: string },
+  ) {
+    return this.addClientUser(this.clientAccessRepo, clientId, target);
+  }
+
+  async removeClientAccess(clientId: string, userId: string) {
+    return this.removeClientUser(this.clientAccessRepo, clientId, userId);
+  }
+
+  private async listClientUsers(repo: ClientUserRepo, clientId: string) {
+    const rows = await repo.find({
       where: { clientId },
       relations: ['user'],
       order: { createdAt: 'ASC' },
@@ -247,7 +335,8 @@ export class AuthService {
   }
 
   /** 사용자 id 또는 이메일로 지정한다(콘솔에서 uuid 를 외우게 하지 않는다). */
-  async addClientAdmin(
+  private async addClientUser(
+    repo: ClientUserRepo,
     clientId: string,
     target: { userId?: string; email?: string },
   ) {
@@ -258,21 +347,23 @@ export class AuthService {
         : null;
     if (!user) throw new BadRequestException('사용자를 찾을 수 없습니다.');
 
-    const existing = await this.clientAdminRepo.findOneBy({
+    const existing = await repo.findOneBy({
       clientId,
       userId: user.id,
     });
-    if (existing) return this.listClientAdmins(clientId);
+    if (existing) return this.listClientUsers(repo, clientId);
 
-    await this.clientAdminRepo.save(
-      this.clientAdminRepo.create({ clientId, userId: user.id }),
-    );
-    return this.listClientAdmins(clientId);
+    await repo.save(repo.create({ clientId, userId: user.id }));
+    return this.listClientUsers(repo, clientId);
   }
 
-  async removeClientAdmin(clientId: string, userId: string) {
-    await this.clientAdminRepo.delete({ clientId, userId });
-    return this.listClientAdmins(clientId);
+  private async removeClientUser(
+    repo: ClientUserRepo,
+    clientId: string,
+    userId: string,
+  ) {
+    await repo.delete({ clientId, userId });
+    return this.listClientUsers(repo, clientId);
   }
 
   private async updateGrant(userId: string, clientId: string, scope: string) {
@@ -831,6 +922,7 @@ export class AuthService {
 
     // 연동 서비스 리프레시 토큰은 30일이라, 여기서 안 막으면 탈퇴 뒤에도 그만큼 이어진다.
     this.assertActive(await this.getUserById(record.userId));
+    await this.assertClientAccess(client, record.userId);
 
     const grant = await this.oauthGrantRepo.findOneBy({
       userId: record.userId,

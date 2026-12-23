@@ -45,6 +45,10 @@ interface SsoClient {
   autoGrant: boolean;
   /** 이 서비스의 수납 판매자 계정(payapp_sellers.id). 정기결제를 안 쓰면 비어 있다 */
   payappSellerId?: string | null;
+  /** 로그인 통과 요건: 여기 적힌 서비스(clientId)의 관리자만 로그인할 수 있다 */
+  requiredAdminOf?: string | null;
+  /** 승인제: 켜면 접근 허용 목록을 보여준다. 로그인은 막지 않고 서비스가 hasServiceAccess 로 막는다 */
+  requireApproval?: boolean;
   createdAt: string;
 }
 
@@ -63,6 +67,7 @@ interface ClientForm {
   logoUrl: string;
   primaryColor: string;
   payappSellerId: string;
+  requiredAdminOf: string;
 }
 
 const EMPTY_FORM: ClientForm = {
@@ -73,6 +78,7 @@ const EMPTY_FORM: ClientForm = {
   logoUrl: '',
   primaryColor: '',
   payappSellerId: '',
+  requiredAdminOf: '',
 };
 
 export function SsoClientsSection() {
@@ -129,6 +135,7 @@ export function SsoClientsSection() {
       logoUrl: client.logoUrl ?? '',
       primaryColor: client.primaryColor ?? '',
       payappSellerId: client.payappSellerId ?? '',
+      requiredAdminOf: client.requiredAdminOf ?? '',
     });
     setFormError('');
     setFormOpen(true);
@@ -168,6 +175,7 @@ export function SsoClientsSection() {
         autoGrant: form.autoGrant,
         logoUrl: form.logoUrl.trim() || null,
         payappSellerId: form.payappSellerId || null,
+        requiredAdminOf: form.requiredAdminOf || null,
         ...(form.primaryColor.trim()
           ? { primaryColor: form.primaryColor.trim() }
           : {}),
@@ -197,6 +205,15 @@ export function SsoClientsSection() {
 
   const handleDelete = async (id: string) => {
     await apiFetch(`${API_BASE}/auth/clients/${id}`, { method: 'DELETE' });
+    await fetchClients();
+  };
+
+  const handleRequireApproval = async (id: string, requireApproval: boolean) => {
+    await apiFetch(`${API_BASE}/auth/clients/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requireApproval }),
+    });
     await fetchClients();
   };
 
@@ -386,6 +403,25 @@ export function SsoClientsSection() {
               </div>
 
               <SsoClientAdmins clientRowId={client.id} />
+
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <p className="text-xs text-muted-foreground">승인제</p>
+                  <p className="text-xs text-muted-foreground opacity-70">
+                    접근 허용된 사람만 쓰는 직원용 서비스입니다. 로그인은 막지 않고,
+                    서비스가 hasServiceAccess 를 보고 막습니다.
+                  </p>
+                </div>
+                <Switch
+                  checked={!!client.requireApproval}
+                  onCheckedChange={(checked) =>
+                    handleRequireApproval(client.id, checked)
+                  }
+                />
+              </div>
+              {client.requireApproval && (
+                <SsoClientAdmins clientRowId={client.id} kind="access" />
+              )}
             </div>
           </div>
         ))}
@@ -469,6 +505,27 @@ export function SsoClientsSection() {
                 <p className="text-xs text-muted-foreground">
                   이 서비스 고객의 카드가 여기 고른 판매자 계정으로 등록됩니다. 빌링키는
                   판매자에 귀속되므로, 나중에 바꾸면 이미 등록된 카드로는 청구할 수 없습니다.
+                </p>
+              </div>
+              <div className="space-y-2">
+                <Label>로그인 통과 요건</Label>
+                <select
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+                  value={form.requiredAdminOf}
+                  onChange={(e) =>
+                    setForm({ ...form, requiredAdminOf: e.target.value })
+                  }
+                >
+                  <option value="">없음 (누구나 로그인)</option>
+                  {clients.map((client) => (
+                    <option key={client.id} value={client.clientId}>
+                      {client.clientName} 관리자만
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground">
+                  고른 서비스의 관리자로 지정된 계정만 이 서비스에 로그인할 수 있습니다.
+                  자체 권한 화면이 없는 도구에 씁니다.
                 </p>
               </div>
               <div className="flex items-center justify-between">

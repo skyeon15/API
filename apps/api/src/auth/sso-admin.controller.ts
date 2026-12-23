@@ -33,6 +33,10 @@ const EDITABLE_FIELDS = [
   // 이 서비스의 수납 판매자 계정. 최종 사용자의 빌링키가 이 판매자로 발급된다
   // (`/sso/payments/*`). 비어 있으면 그 서비스는 정기결제를 쓸 수 없다.
   'payappSellerId',
+  // 로그인 통과 요건: 적힌 서비스(clientId)의 관리자만 이 클라이언트로 로그인한다
+  'requiredAdminOf',
+  // 승인제 표시: 관리 콘솔이 접근 허용 목록을 보여줄지만 정한다(로그인은 막지 않는다)
+  'requireApproval',
 ] as const;
 
 /** 관리 콘솔(웹) 전용 SSO 클라이언트 관리 API — 외부 연동 문서에는 노출하지 않는다 */
@@ -65,6 +69,8 @@ export class SsoAdminController {
       requiredScopes: body.requiredScopes ?? ['openid', 'profile'],
       autoGrant: body.autoGrant ?? false,
       payappSellerId: body.payappSellerId ?? null,
+      requiredAdminOf: body.requiredAdminOf || null,
+      requireApproval: body.requireApproval ?? false,
       ...(body.primaryColor ? { primaryColor: body.primaryColor } : {}),
     });
     return this.oauthClientRepo.save(client);
@@ -112,6 +118,31 @@ export class SsoAdminController {
   ) {
     const client = await this.findOrThrow(id);
     return this.authService.removeClientAdmin(client.clientId, userId);
+  }
+
+  // --- 서비스별 접근 허용 ---
+  // 관리자는 아니지만 이 서비스를 쓸 수 있는 사람. 연동 서비스는 userinfo 의
+  // `hasServiceAccess`(관리자이거나 이 목록에 있음)로 판별한다.
+
+  @Get(':id/access')
+  async listAccess(@Param('id') id: string) {
+    const client = await this.findOrThrow(id);
+    return this.authService.listClientAccess(client.clientId);
+  }
+
+  @Post(':id/access')
+  async addAccess(
+    @Param('id') id: string,
+    @Body() body: { userId?: string; email?: string },
+  ) {
+    const client = await this.findOrThrow(id);
+    return this.authService.addClientAccess(client.clientId, body);
+  }
+
+  @Delete(':id/access/:userId')
+  async removeAccess(@Param('id') id: string, @Param('userId') userId: string) {
+    const client = await this.findOrThrow(id);
+    return this.authService.removeClientAccess(client.clientId, userId);
   }
 
   @Delete(':id')

@@ -9,6 +9,8 @@ import { SsoAdminController } from './sso-admin.controller.js';
 import { SsoMembersController } from './sso-members.controller.js';
 import { SsoSocialLoginController } from './sso-social-login.controller.js';
 import { SocialTokenService } from './social-token.service.js';
+import { IdTokenKeyService } from './id-token-key.service.js';
+import { OidcDiscoveryController } from './oidc-discovery.controller.js';
 import { JwtAuthGuard } from './jwt-auth.guard.js';
 import { MailProviderModule } from '../mail/mail-provider.module.js';
 import { LegalModule } from '../legal/legal.module.js';
@@ -19,6 +21,7 @@ import { UserSocialAccount } from './entities/user-social-account.entity.js';
 import { OauthClient } from './entities/oauth-client.entity.js';
 import { OauthGrant } from './entities/oauth-grant.entity.js';
 import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
+import { OauthClientAccess } from './entities/oauth-client-access.entity.js';
 
 @Module({
   imports: [
@@ -29,6 +32,7 @@ import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
       OauthClient,
       OauthGrant,
       OauthClientAdmin,
+      OauthClientAccess,
       ApiKey, // ApiKeyOrSessionGuard(SSO 관리 API)용
     ]),
     JwtModule.registerAsync({
@@ -40,13 +44,20 @@ import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
     MailProviderModule,
     forwardRef(() => LegalModule), // authorize 의 마케팅 수신 동의 관문
   ],
-  providers: [AuthService, EmailAuthService, SocialTokenService, JwtAuthGuard],
+  providers: [
+    AuthService,
+    EmailAuthService,
+    SocialTokenService,
+    IdTokenKeyService,
+    JwtAuthGuard,
+  ],
   controllers: [
     AuthController,
     EmailAuthController,
     SsoAdminController,
     SsoMembersController,
     SsoSocialLoginController,
+    OidcDiscoveryController,
   ],
   exports: [AuthService, JwtModule, JwtAuthGuard],
 })

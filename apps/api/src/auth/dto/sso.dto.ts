@@ -29,13 +29,19 @@ export class SsoTokenRequestDto {
   })
   refresh_token?: string;
 
-  @ApiProperty({ description: '발급받은 클라이언트 ID' })
-  client_id: string;
+  @ApiProperty({
+    description:
+      '발급받은 클라이언트 ID. `Authorization: Basic base64(client_id:client_secret)` 헤더로 보내면 생략',
+    required: false,
+  })
+  client_id?: string;
 
   @ApiProperty({
-    description: '클라이언트 시크릿 — 반드시 서비스 백엔드에서만 사용',
+    description:
+      '클라이언트 시크릿 — 반드시 서비스 백엔드에서만 사용. Basic 헤더로 보내면 생략',
+    required: false,
   })
-  client_secret: string;
+  client_secret?: string;
 
   @ApiProperty({
     description: 'authorize 요청에 사용한 redirect_uri (불일치 시 거부)',
@@ -58,9 +64,30 @@ export class SsoTokenResponseDto {
 
   @ApiProperty({
     description:
-      'ID 토큰(JWT, HS256). scope에 따라 profile/email/phone/address 클레임 포함. 클라이언트는 서명 검증 수단이 없으므로 신원 확인은 userinfo 호출 권장',
+      'ID 토큰(JWT, RS256). scope에 따라 profile/email/phone/address 클레임 포함. ' +
+      '서명은 `GET /auth/jwks` 의 공개키로 검증합니다(주소 모음: `/.well-known/openid-configuration`). ' +
+      '갱신(refresh_token) 응답에는 없습니다',
+    required: false,
   })
-  idToken: string;
+  idToken?: string;
+
+  @ApiProperty({ description: 'accessToken 과 같은 값 (OAuth2 표준 키)' })
+  access_token: string;
+
+  @ApiProperty({ description: '고정값 Bearer', example: 'Bearer' })
+  token_type: string;
+
+  @ApiProperty({ description: '액세스 토큰 수명(초)', example: 900 })
+  expires_in: number;
+
+  @ApiProperty({ description: 'refreshToken 과 같은 값 (OAuth2 표준 키)' })
+  refresh_token: string;
+
+  @ApiProperty({
+    description: 'idToken 과 같은 값 (OAuth2 표준 키)',
+    required: false,
+  })
+  id_token?: string;
 }
 
 export class SsoUserinfoResponseDto {
@@ -123,6 +150,13 @@ export class SsoUserinfoResponseDto {
     example: false,
   })
   isServiceAdmin: boolean;
+
+  @ApiProperty({
+    description:
+      '이 사용자가 **해당 서비스를 쓸 수 있는지**. 서비스 관리자이거나 접근 허용 목록에 있으면 true. 허용된 사람만 쓰는 서비스는 이 값이 false 인 사용자를 스스로 막아야 한다(플랫폼은 로그인을 막지 않는다)',
+    example: false,
+  })
+  hasServiceAccess: boolean;
 
   @ApiProperty({
     description:

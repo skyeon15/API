@@ -12,10 +12,11 @@ import {
 } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, Repository } from 'typeorm';
 import { OauthClient } from './entities/oauth-client.entity.js';
 import { OauthGrant, GrantStatus } from './entities/oauth-grant.entity.js';
 import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
+import { OauthClientAccess } from './entities/oauth-client-access.entity.js';
 import { UserStatus } from '../users/entities/user.entity.js';
 import { authenticateServiceClient } from './service-client-auth.js';
 
@@ -37,6 +38,8 @@ export class SsoMembersController {
     private readonly grants: Repository<OauthGrant>,
     @InjectRepository(OauthClientAdmin)
     private readonly clientAdmins: Repository<OauthClientAdmin>,
+    @InjectRepository(OauthClientAccess)
+    private readonly clientAccess: Repository<OauthClientAccess>,
   ) {}
 
   @Get()
@@ -77,7 +80,23 @@ export class SsoMembersController {
       .offset((page - 1) * perPage)
       .limit(perPage)
       .getRawMany<MemberRow>();
-    return { items: rows.map(scopedMember), total, page, perPage };
+    // 서비스의 회원 관리 화면이 한 번에 그릴 수 있게 권한 표시를 함께 준다.
+    const userIds = rows.map((row) => row.id);
+    const where = { clientId: client.clientId, userId: In(userIds) };
+    const [adminRows, accessRows] = userIds.length ? await Promise.all([
+      this.clientAdmins.find({ where, select: ['userId'] }),
+      this.clientAccess.find({ where, select: ['userId'] }),
+    ]) : [[], []];
+    const admins = new Set(adminRows.map((row) => row.userId));
+    const allowed = new Set(accessRows.map((row) => row.userId));
+    return {
+      items: rows.map((row) => ({
+        ...scopedMember(row),
+        isServiceAdmin: admins.has(row.id),
+        hasServiceAccess: admins.has(row.id) || allowed.has(row.id),
+      })),
+      total, page, perPage,
+    };
   }
 
   /**
@@ -144,9 +163,12 @@ export class SsoMembersController {
     const row = rows[0];
     if (!row) throw new NotFoundException('회원을 찾을 수 없습니다.');
     const consent = new Set(row.scopes.split(','));
+    const isServiceAdmin = await this.clientAdmins.existsBy({ clientId: client.clientId, userId: id });
     return {
       ...scopedMember(row),
-      isServiceAdmin: await this.clientAdmins.existsBy({ clientId: client.clientId, userId: id }),
+      isServiceAdmin,
+      hasServiceAccess: isServiceAdmin
+        || await this.clientAccess.existsBy({ clientId: client.clientId, userId: id }),
       nickname: consent.has('profile') ? row.nickname : null,
       birthDate: consent.has('profile') ? row.birthDate : null,
       phoneVerified: consent.has('phone') ? row.phoneVerified : null,
@@ -181,6 +203,38 @@ export class SsoMembersController {
     await this.requireLinkedMember(client.clientId, id);
     await this.clientAdmins.delete({ clientId: client.clientId, userId: id });
     return { isServiceAdmin: false };
+  }
+
+  /**
+   * A service may change only its own linked member's access grant.
+   * `hasServiceAccess` is the effective value (admin OR granted), same as userinfo:
+   * revoking the grant of a service admin still answers true.
+   */
+  @Put(':id/access')
+  @Header('Cache-Control', 'private, no-store')
+  async grantAccess(
+    @Headers('authorization') authorization: string | undefined,
+    @Param('id') id: string,
+  ) {
+    const client = await this.authenticate(authorization);
+    await this.requireLinkedMember(client.clientId, id);
+    await this.clientAccess.createQueryBuilder().insert()
+      .values({ clientId: client.clientId, userId: id }).orIgnore().execute();
+    return { hasServiceAccess: true };
+  }
+
+  @Delete(':id/access')
+  @Header('Cache-Control', 'private, no-store')
+  async revokeAccess(
+    @Headers('authorization') authorization: string | undefined,
+    @Param('id') id: string,
+  ) {
+    const client = await this.authenticate(authorization);
+    await this.requireLinkedMember(client.clientId, id);
+    await this.clientAccess.delete({ clientId: client.clientId, userId: id });
+    return {
+      hasServiceAccess: await this.clientAdmins.existsBy({ clientId: client.clientId, userId: id }),
+    };
   }
 
   private async requireLinkedMember(clientId: string, id: string): Promise<void> {
