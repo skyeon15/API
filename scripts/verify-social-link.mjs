@@ -56,6 +56,7 @@ try {
       const account = accounts.find(row => matches(row, where));
       return account ? { ...account, user: users.find(user => user.id === account.userId), save: async () => {} } : null;
     },
+    find: async ({ where }) => accounts.filter(row => matches(row, where)),
     create: (data) => ({ ...data }),
     save: async (data) => { accounts.push(data); return data; },
   };

@@ -48,6 +48,34 @@ export class SsoSocialLoginController {
     @Headers('authorization') authorization: string | undefined,
     @Body() body: Record<string, unknown> | undefined,
   ) {
+    const { client, provider, profile } = await this.verifyToken(authorization, body);
+    return this.authService.loginWithSocialProfile(client, provider, profile);
+  }
+
+  /**
+   * 소셜 토큰의 주인이 이 서비스의 회원인지 조회만 한다. 회원·연결·동의를 만들거나 고치지 않는다.
+   *
+   * `POST /sso/social-login/resolve` 인증·본문·토큰 검증은 위 로그인과 같다. 응답: `{ sub }`.
+   * 연결된 회원이 없거나 이 서비스에 살아 있는 동의가 없으면 `{ sub: null }` — 둘을 구분해 주지 않는다.
+   */
+  @Post('resolve')
+  @HttpCode(200)
+  @Header('Cache-Control', 'private, no-store')
+  async resolve(
+    @Headers('authorization') authorization: string | undefined,
+    @Body() body: Record<string, unknown> | undefined,
+  ) {
+    const { client, provider, profile } = await this.verifyToken(authorization, body);
+    return {
+      sub: await this.authService.findSocialMember(client, provider, profile.providerUserId),
+    };
+  }
+
+  /** 서비스 인증과 제공자 토큰 확인 — 로그인과 조회가 같은 규칙을 쓴다. */
+  private async verifyToken(
+    authorization: string | undefined,
+    body: Record<string, unknown> | undefined,
+  ) {
     const client = await authenticateServiceClient(this.clients, authorization);
     const provider = PROVIDERS.find((value) => value === body?.provider);
     if (!provider) throw new BadRequestException('지원하지 않는 로그인 수단입니다.');
@@ -61,7 +89,7 @@ export class SsoSocialLoginController {
       idToken: text(body?.idToken),
       name: text(body?.name),
     });
-    return this.authService.loginWithSocialProfile(client, provider, profile);
+    return { client, provider, profile };
   }
 
   /**

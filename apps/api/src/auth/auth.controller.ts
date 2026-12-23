@@ -26,7 +26,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtService } from '@nestjs/jwt';
-import { AuthService } from './auth.service.js';
+import { ACCOUNT_EXISTS, AuthService } from './auth.service.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { OauthClient } from './entities/oauth-client.entity.js';
@@ -461,6 +461,30 @@ export class AuthController {
     );
   }
 
+  /**
+   * 소셜 로그인 회원을 찾거나 만든다. 이미 가입한 사람이면 로그인 화면으로 돌려보내고 null.
+   * SSO 파라미터를 잃지 않게 시작한 로그인 화면으로 보내며, 주소에는 문구가 아니라 수단 이름만 싣는다.
+   */
+  private async socialUserOrNotice(
+    res: any,
+    provider: SocialProvider,
+    profile: { providerUserId: string } & Record<string, any>,
+    finalRedirect: string,
+  ) {
+    try {
+      return await this.authService.findOrCreateSocialUser(provider, profile.providerUserId, profile);
+    } catch (error: any) {
+      const detail = error instanceof BadRequestException ? (error.getResponse() as any) : null;
+      if (detail?.code !== ACCOUNT_EXISTS) throw error;
+      const started = new URL(finalRedirect);
+      const target = started.pathname === '/login' ? started : new URL(`${CONFIG.WEB_URL}/login`);
+      target.searchParams.set('social_error', 'exists');
+      target.searchParams.set('methods', detail.methods.join(','));
+      res.redirect(target.toString());
+      return null;
+    }
+  }
+
   /** 이 브라우저가 시작하지 않았거나 10분이 지난 콜백. 로그인시키지 않고 다시 시작하게 한다. */
   private socialStateExpired(res: any) {
     return res.redirect(`${CONFIG.WEB_URL}/login?social_error=expired`);
@@ -496,11 +520,8 @@ export class AuthController {
 
     const profile = await this.authService.getKakaoProfile(code, callbackUrl);
     if (await this.handleSocialLink(req, res, SocialProvider.KAKAO, profile)) return;
-    const user = await this.authService.findOrCreateSocialUser(
-      SocialProvider.KAKAO,
-      profile.providerUserId,
-      profile,
-    );
+    const user = await this.socialUserOrNotice(res, SocialProvider.KAKAO, profile, finalRedirect);
+    if (!user) return;
 
     const accessToken = this.jwtService.sign(
       { sub: user.id },
@@ -549,11 +570,8 @@ export class AuthController {
     if (!finalRedirect) return this.socialStateExpired(res);
     const profile = await this.authService.getNaverProfile(code, state);
     if (await this.handleSocialLink(req, res, SocialProvider.NAVER, profile)) return;
-    const user = await this.authService.findOrCreateSocialUser(
-      SocialProvider.NAVER,
-      profile.providerUserId,
-      profile,
-    );
+    const user = await this.socialUserOrNotice(res, SocialProvider.NAVER, profile, finalRedirect);
+    if (!user) return;
 
     const accessToken = this.jwtService.sign(
       { sub: user.id },
@@ -604,11 +622,8 @@ export class AuthController {
 
     const profile = await this.authService.getGoogleProfile(code, callbackUrl);
     if (await this.handleSocialLink(req, res, SocialProvider.GOOGLE, profile)) return;
-    const user = await this.authService.findOrCreateSocialUser(
-      SocialProvider.GOOGLE,
-      profile.providerUserId,
-      profile,
-    );
+    const user = await this.socialUserOrNotice(res, SocialProvider.GOOGLE, profile, finalRedirect);
+    if (!user) return;
 
     const accessToken = this.jwtService.sign(
       { sub: user.id },

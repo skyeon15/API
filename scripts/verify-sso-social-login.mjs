@@ -116,6 +116,7 @@ try {
       const account = accounts.find(row => matches(row, where));
       return account ? { ...account, user: users.find(user => user.id === account.userId), save: async () => {} } : null;
     },
+    find: async ({ where }) => accounts.filter(row => matches(row, where)),
     create: (data) => ({ ...data }),
     save: async (data) => { accounts.push(data); return data; },
   };
@@ -260,6 +261,54 @@ try {
   provider.ci = 'shared-ci';
   users.push({ id: 'existing', status: 'ACTIVE', ci: 'shared-ci' });
   await rejected('ci conflict', kakao, 400);
+  reset();
+  users.push({ id: 'existing', status: 'ACTIVE', phone: '01012345678', phoneVerified: false });
+  accounts.push({ provider: 'naver', providerUserId: 'n1', userId: 'existing' });
+  const phoneConflict = (await rejected('phone conflict', kakao, 400)).body;
+  assert.deepEqual([phoneConflict.code, phoneConflict.methods], ['ACCOUNT_EXISTS', ['naver']]);
+
+  // --- Resolve: the same checks as login, but it never writes ---
+  const resolve = async (label, body, status, authorization = basic('internal', 'internal-secret')) => {
+    const before = snapshot();
+    const req = http.post('/sso/social-login/resolve').send(body);
+    const response = await (authorization ? req.set('Authorization', authorization) : req).expect(status);
+    assert.equal(snapshot(), before, `resolve ${label}: nothing may be written`);
+    return response;
+  };
+  reset();
+  await resolve('no credentials', kakao, 401, null);
+  await resolve('wrong secret', kakao, 401, basic('internal', 'wrong'));
+  await resolve('unknown provider', { provider: 'phone', accessToken: 'x' }, 400);
+  await resolve('missing token', { provider: 'kakao' }, 400);
+  assert.equal(calls.length, 0);
+  await resolve('consent-screen service', kakao, 403, basic('external', 'external-secret'));
+  provider.kakaoAppId = 2002;
+  await resolve('foreign kakao app', kakao, 401);
+  provider.kakaoAppId = 1001;
+  provider.down = true;
+  await resolve('provider outage', kakao, 502);
+  // Unlinked: null, even when e-mail, CI and phone all match an existing member of this service.
+  reset();
+  provider.ci = 'shared-ci';
+  const unlinked = await resolve('unlinked', kakao, 200);
+  assert.deepEqual(unlinked.body, { sub: null });
+  assert.equal(unlinked.headers['cache-control'], 'private, no-store');
+  users.push({ id: 'existing', status: 'ACTIVE', email: 'kakao@example.test', ci: 'shared-ci', phone: '01012345678' });
+  grants.push({ userId: 'existing', clientId: 'internal', status: 'ACTIVE', grantedScopes: ['openid'] });
+  assert.deepEqual((await resolve('contact match only', kakao, 200)).body, { sub: null });
+  // Linked member of this service: only the member number, and empty profile fields stay empty.
+  accounts.push({ provider: 'kakao', providerUserId: '777', userId: 'existing' });
+  assert.deepEqual((await resolve('linked', kakao, 200)).body, { sub: 'existing' });
+  // Without live consent the answer is the same as for an unknown account.
+  grants[0].status = 'REVOKED';
+  assert.deepEqual((await resolve('revoked consent', kakao, 200)).body, { sub: null });
+  grants[0] = { ...grants[0], status: 'ACTIVE', clientId: 'external' };
+  assert.deepEqual((await resolve('member of another service', kakao, 200)).body, { sub: null });
+  grants[0].clientId = 'internal';
+  for (const status of ['WITHDRAWN', 'BLOCKED']) {
+    users[0].status = status;
+    await resolve(status, kakao, 401);
+  }
 
   // --- Linking another account to a member the service has already signed in ---
   const MEMBER = '11111111-1111-4111-8111-111111111111';
@@ -349,7 +398,7 @@ try {
   await unlink({ sub: 'x', provider: 'kakao' }, 400);
   assert.equal(accounts.length, 2);
 
-  console.log('SSO social login, link and unlink: service auth, per-provider audience checks, Apple token verification, member creation/reuse, consent record, provider failures and member rules passed.');
+  console.log('SSO social login, resolve, link and unlink: service auth, per-provider audience checks, Apple token verification, member creation/reuse, consent record, provider failures and member rules passed.');
 } finally {
   axios.defaults.adapter = originalAdapter;
   await app?.close();

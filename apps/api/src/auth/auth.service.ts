@@ -8,13 +8,13 @@ import {
   Inject,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, MoreThan } from 'typeorm';
+import { EntityManager, Repository, MoreThan } from 'typeorm';
 import { JwtService } from '@nestjs/jwt';
 import { randomBytes } from 'crypto';
 import { Redis } from 'ioredis';
 import axios from 'axios';
 import * as qs from 'querystring';
-import { User, UserStatus } from '../users/entities/user.entity.js';
+import { User, UserRole, UserStatus } from '../users/entities/user.entity.js';
 import { RefreshToken } from './entities/refresh-token.entity.js';
 import {
   UserSocialAccount,
@@ -49,6 +49,26 @@ const SELF_EDITABLE_PROFILE_FIELDS = [
   'addressState',
   'company',
 ] as const satisfies readonly (keyof User)[];
+
+/** 소셜 가입이 기존 회원과 겹쳐 거절됐다는 표시(응답의 `code`). */
+export const ACCOUNT_EXISTS = 'ACCOUNT_EXISTS';
+
+// 햅삐플랜에서 옮겨 온 회원의 번호는 그쪽에서 쓰던 연락처라 문자 로그인 대상으로 인정한다.
+const PHONE_IMPORT_SOURCE = 'hapbbi';
+
+/**
+ * 문자 로그인으로 들어올 수 있는 번호인지. 본인이 직접 입력한 미확인 번호는 아니다 —
+ * 남의 번호를 잘못 적은 계정에 그 번호 주인이 들어가게 된다.
+ * 이관이 «만든» 회원(action = 'create')만 번호까지 옮겨 왔다. 기존 회원에 이은 표식(linked·match)은
+ * 번호를 건드리지 않으므로 근거가 되지 않는다. 이관 뒤 번호를 바꾸면 phoneChangedAt 이 남는다.
+ */
+function isPhoneTrusted(user: User): boolean {
+  if (user.phoneVerified) return true;
+  const marks = user.metadata?.memberImports;
+  return !user.metadata?.phoneChangedAt && Array.isArray(marks) && marks.some(
+    (mark) => mark?.source === PHONE_IMPORT_SOURCE && mark?.action === 'create',
+  );
+}
 
 /** 관리자·접근 허용 명단은 칸이 같아(clientId·userId·createdAt) 같은 함수로 다룬다. */
 type ClientUserRepo = Repository<OauthClientAdmin | OauthClientAccess>;
@@ -450,18 +470,24 @@ export class AuthService {
       return user;
     }
 
-    // 처음 인증한 소셜 계정은 새 사용자로 가입한다. 세션·이메일·CI로 자동 연결하지 않는다.
-    // 이메일/CI는 고유 필드이므로 충돌하면 기존 로그인 수단을 사용하도록 안내한다.
-    const existingIdentity: { ci?: string; email?: string }[] = [];
+    // 처음 인증한 소셜 계정은 새 사용자로 가입한다. 세션·이메일·CI·전화로 자동 연결하지 않는다.
+    // 같은 이메일·CI·전화번호를 쓰는 회원이 있으면 새로 만들지 않고 기존 로그인 수단을 안내한다.
+    // 전화는 직접 입력한(미확인) 번호여도 막는다(2026-12-24 결정) — 소셜마다 계정이 따로 생기던 것을 막는다.
+    const existingIdentity: { ci?: string; email?: string; phone?: string }[] = [];
     if (profile.ci) existingIdentity.push({ ci: profile.ci });
     if (profile.email) existingIdentity.push({ email: profile.email });
-    if (
-      existingIdentity.length > 0 &&
-      (await this.userRepo.findOneBy(existingIdentity))
-    ) {
-      throw new BadRequestException(
-        '이미 가입된 정보입니다. 기존 로그인 수단을 사용해주세요.',
-      );
+    if (profile.phone) existingIdentity.push({ phone: profile.phone });
+    const existing = existingIdentity.length > 0
+      ? await this.userRepo.findOneBy(existingIdentity)
+      : null;
+    if (existing) {
+      // code·methods 는 로그인 화면이 어느 수단으로 들어가면 되는지 알려 주는 데 쓴다.
+      throw new BadRequestException({
+        statusCode: 400,
+        message: '이미 가입된 정보입니다. 기존 로그인 수단을 사용해주세요.',
+        code: ACCOUNT_EXISTS,
+        methods: await this.loginMethodsOf(existing),
+      });
     }
 
     const user = await this.userRepo.save(
@@ -490,6 +516,15 @@ export class AuthService {
     );
 
     return user;
+  }
+
+  /** 이 회원이 로그인할 수 있는 수단. 문자는 다른 수단이 없을 때만 알려 준다. */
+  private async loginMethodsOf(user: User): Promise<string[]> {
+    const accounts = await this.socialAccountRepo.find({ where: { userId: user.id } });
+    const methods: string[] = accounts.map((account) => account.provider);
+    if (user.loginEmail) methods.push('email');
+    if (!methods.length && user.phone && isPhoneTrusted(user)) methods.push('sms');
+    return methods;
   }
 
   /**
@@ -521,10 +556,43 @@ export class AuthService {
     return { sub: user.id, ...this.buildScopedClaims(user, scope) };
   }
 
+  /**
+   * 소셜 계정으로 이 서비스의 회원 번호를 찾기만 한다(아무것도 쓰지 않는다).
+   *
+   * 연결된 소셜 계정만 본다. 이메일·CI·전화가 같은 회원이 있어도 알려 주지 않으며, 다른 서비스에만
+   * 가입했거나 이 서비스 동의를 철회한 회원도 null 이다(`assertClientMember` 와 같은 경계).
+   */
+  async findSocialMember(
+    client: OauthClient,
+    provider: SocialProvider,
+    providerUserId: string,
+  ): Promise<string | null> {
+    if (!client.autoGrant) {
+      throw new ForbiddenException(
+        '동의 화면을 생략하도록 등록된 서비스만 사용할 수 있습니다.',
+      );
+    }
+    const account = await this.socialAccountRepo.findOne({
+      where: { provider, providerUserId },
+      relations: ['user'],
+    });
+    if (!account) return null;
+    this.assertActive(account.user);
+    const grant = await this.oauthGrantRepo.findOne({
+      where: {
+        userId: account.userId,
+        clientId: client.clientId,
+        status: GrantStatus.ACTIVE,
+      },
+    });
+    return grant ? account.userId : null;
+  }
+
   // --- Profile & Grant Management ---
 
   async updateProfile(userId: string, data: Partial<User>) {
     const patch: Partial<User> = {};
+    let phoneChanged = false;
     for (const field of SELF_EDITABLE_PROFILE_FIELDS) {
       if (data[field] !== undefined) patch[field] = data[field] as any;
     }
@@ -536,7 +604,7 @@ export class AuthService {
       patch.nickname = (name ?? '').trim();
     }
 
-    // 전화번호는 로그인 수단이 아니라 연락처 필드다(문자 인증 로그인은 제거됐다).
+    // 전화번호는 연락처 필드다. 직접 입력한 번호로는 문자 로그인이 되지 않는다(isPhoneTrusted).
     // 본인이 자유롭게 고칠 수 있고, 형식 정규화와 중복 확인만 한다.
     // 직접 입력한 번호는 출처가 확인되지 않았으므로 phoneVerified=false 로 내린다 —
     // 알림톡·결제처럼 «주인이 확인된 번호»가 필요한 곳은 그 컬럼을 봐야 한다.
@@ -551,11 +619,18 @@ export class AuthService {
         await this.assertPhoneNotTaken(userId, phone);
         patch.phone = phone;
         patch.phoneVerified = false;
+        phoneChanged = true;
       }
     }
 
     if (Object.keys(patch).length > 0) {
-      await this.userRepo.update(userId, patch);
+      await this.userRepo.update(userId, {
+        ...patch,
+        // 이관 표식(memberImports)은 재실행·되돌리기 기준이라 지우지 않고, 번호가 바뀐 사실만 남긴다(isPhoneTrusted).
+        ...(phoneChanged && {
+          metadata: () => `jsonb_set(COALESCE(metadata, '{}'::jsonb), '{phoneChangedAt}', to_jsonb(now()))`,
+        }),
+      });
     }
     return this.getMyProfile(userId);
   }
@@ -828,15 +903,52 @@ export class AuthService {
       if (!user || user.status !== UserStatus.ACTIVE || user.loginEmail !== verifiedEmail) {
         throw new UnauthorizedException('로그인할 수 없는 계정입니다.');
       }
-      const sessionExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
-      return {
-        accessToken: this.issueAccessToken(userId),
-        refreshToken: await this.issueRefreshToken(
-          userId, undefined, sessionExpiresAt, manager.getRepository(RefreshToken),
-        ),
-        temporary: true,
-      };
+      return this.issueTemporarySession(userId, manager);
     });
+  }
+
+  /**
+   * 문자 코드로 확인한 번호의 회원으로 로그인한다. 신규 가입은 시키지 않는다.
+   * 🔴 코드가 맞은 뒤에만 부른다 — 여기서 나가는 안내는 번호 주인에게만 보여야 한다.
+   */
+  async createPhoneSession(verifiedPhone: string) {
+    return this.userRepo.manager.transaction(async (manager) => {
+      // 잠근 뒤 판정한다. 그 사이 번호를 바꾼 회원은 조건에서 빠진다.
+      const owners = (await manager.find(User, {
+        where: { phone: verifiedPhone }, order: { id: 'ASC' }, lock: { mode: 'pessimistic_write' },
+      })).filter(isPhoneTrusted);
+      const active = owners.filter((user) => user.status === UserStatus.ACTIVE);
+      if (active.length > 1) {
+        throw new ConflictException(
+          '이 번호를 쓰는 계정이 여러 개라 문자로 로그인할 수 없습니다. 다른 로그인 수단을 이용하거나 고객센터에 문의해주세요.',
+        );
+      }
+      if (!active.length) {
+        if (owners.length) this.assertActive(owners[0]);
+        throw new NotFoundException(
+          '이 번호로 로그인할 수 있는 계정이 없습니다. 소셜 계정이나 이메일로 로그인하거나 가입해주세요.',
+        );
+      }
+      const [user] = active;
+      // 번호를 가로채는 것(유심 복제 등)만으로 플랫폼 관리 권한을 얻지 못하게 한다.
+      if (user.roles?.includes(UserRole.ADMIN)) {
+        throw new ForbiddenException('관리자 계정은 문자로 로그인할 수 없습니다. 다른 로그인 수단을 이용해주세요.');
+      }
+      if (!user.phoneVerified) await manager.update(User, user.id, { phoneVerified: true });
+      return this.issueTemporarySession(user.id, manager);
+    });
+  }
+
+  /** 이메일·문자 코드 로그인의 짧은 세션. 갱신해도 1시간을 넘기지 않는다. */
+  private async issueTemporarySession(userId: string, manager: EntityManager) {
+    const sessionExpiresAt = new Date(Date.now() + 60 * 60 * 1000);
+    return {
+      accessToken: this.issueAccessToken(userId),
+      refreshToken: await this.issueRefreshToken(
+        userId, undefined, sessionExpiresAt, manager.getRepository(RefreshToken),
+      ),
+      temporary: true,
+    };
   }
 
   async refresh(token: string) {
@@ -864,8 +976,9 @@ export class AuthService {
         const user = await manager.findOne(User, {
           where: { id: record.userId }, lock: { mode: 'pessimistic_write' },
         });
-        if (!user || sessionExpiresAt.getTime() <= Date.now() || !user.loginEmail ||
-          user.status !== UserStatus.ACTIVE) {
+        // 문자로 연 세션에는 loginEmail 이 없을 수 있다. 확인된 번호가 그 자리를 대신한다.
+        if (!user || sessionExpiresAt.getTime() <= Date.now() ||
+          !(user.loginEmail || (user.phone && user.phoneVerified)) || user.status !== UserStatus.ACTIVE) {
           throw new UnauthorizedException('로그인이 만료되었습니다. 다시 로그인해주세요.');
         }
         const tokens = manager.getRepository(RefreshToken);

@@ -1,20 +1,20 @@
+// Shared by email and SMS login codes (one-time-code.ts). `email` in the record is the code's target.
+// RESERVE: KEYS = cooldown, active, challenge, rate...; ARGV = id, record, ttl, (limit, window)...
 // Redis executes each script atomically across API replicas. No in-memory fallback.
 export const RESERVE_EMAIL_CODE = `
-local cooldown = redis.call('TTL', KEYS[3])
+local cooldown = redis.call('TTL', KEYS[1])
 if cooldown > 0 then return {0, cooldown} end
-local limits = {30, 5, tonumber(ARGV[4])}
-local rateKeys = {KEYS[1], KEYS[2], KEYS[4]}
-for i, key in ipairs(rateKeys) do
-  if tonumber(redis.call('GET', key) or '0') >= limits[i] then
-    return {0, math.max(1, redis.call('TTL', key))}
+for i = 4, #KEYS do
+  if tonumber(redis.call('GET', KEYS[i]) or '0') >= tonumber(ARGV[i * 2 - 4]) then
+    return {0, math.max(1, redis.call('TTL', KEYS[i]))}
   end
 end
-for _, key in ipairs(rateKeys) do
-  if redis.call('INCR', key) == 1 then redis.call('EXPIRE', key, 3600) end
+for i = 4, #KEYS do
+  if redis.call('INCR', KEYS[i]) == 1 then redis.call('EXPIRE', KEYS[i], ARGV[i * 2 - 3]) end
 end
-redis.call('SET', KEYS[3], '1', 'EX', 60)
-redis.call('SET', KEYS[5], ARGV[1], 'EX', ARGV[3])
-redis.call('SET', KEYS[6], ARGV[2], 'EX', ARGV[3])
+redis.call('SET', KEYS[1], '1', 'EX', 60)
+redis.call('SET', KEYS[2], ARGV[1], 'EX', ARGV[3])
+redis.call('SET', KEYS[3], ARGV[2], 'EX', ARGV[3])
 return {1, 60}
 `;
 

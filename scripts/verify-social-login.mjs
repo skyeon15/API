@@ -57,6 +57,7 @@ try {
         save: async () => { writes++; },
       } : null;
     },
+    find: async ({ where }) => accounts.filter(row => matches(row, where)),
     create: (data) => ({ ...data }),
     save: async (data) => { writes++; accounts.push(data); return data; },
   };
@@ -98,11 +99,11 @@ try {
     return user;
   };
   const snapshot = () => JSON.stringify({ users, accounts, refreshTokens, writes });
-  const callback = async (provider, sessionId, status = 302) => {
+  const callback = async (provider, sessionId, status = 302, redirect = 'https://platform.example/profile') => {
     const forwarded = { 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'platform.example' };
     // The callback only counts in the browser that started the login.
     const started = await http.get(`/auth/${provider}`)
-      .query({ redirect: 'https://platform.example/profile' }).set(forwarded).expect(302);
+      .query({ redirect }).set(forwarded).expect(302);
     const state = new URL(started.headers.location).searchParams.get('state');
     const cookies = [started.headers['set-cookie'][0].split(';')[0]];
     if (sessionId) cookies.push(`access_token=${jwt.sign({ sub: sessionId })}`);
@@ -177,17 +178,41 @@ try {
   assert.equal(legacy.phone, '01087654321');
   assert.equal(legacy.birthDate, '1980-03-04');
 
-  // Neither matching email nor CI may turn a new social identity into an account link.
-  for (const conflict of ['email', 'ci', 'email-with-different-ci']) {
+  // Neither matching email, CI nor phone may turn a new social identity into an account link.
+  // The browser goes back to the login page it started from, which names the way in.
+  const loginPage = 'https://platform.example/login?client_id=shop&state=a%2Bb';
+  for (const conflict of ['email', 'ci', 'email-with-different-ci', 'phone', 'unverified-phone', 'blocked-phone']) {
     reset();
-    seedUser('existing-user', conflict === 'ci' ? { ci: 'shared-ci' } : { email: profile.email });
+    seedUser('existing-user', conflict === 'ci' ? { ci: 'shared-ci' }
+      : conflict.endsWith('phone') ? { phone: profile.phone, phoneVerified: conflict === 'phone',
+        status: conflict === 'blocked-phone' ? 'BLOCKED' : 'ACTIVE' }
+      : { email: profile.email });
+    accounts.push({ provider: 'kakao', providerUserId: 'other-id', userId: 'existing-user' });
     if (conflict === 'ci') profile.ci = 'shared-ci';
     if (conflict === 'email-with-different-ci') profile.ci = 'new-ci';
     const before = snapshot();
-    const response = await callback('naver', 'existing-user', 400);
-    assert.match(response.body.message, /기존 로그인 수단/);
+    const response = await callback('naver', 'existing-user', 302, loginPage);
+    const back = new URL(response.headers.location);
+    assert.equal(back.origin + back.pathname, 'https://platform.example/login');
+    assert.deepEqual(Object.fromEntries(back.searchParams),
+      { client_id: 'shop', state: 'a+b', social_error: 'exists', methods: 'kakao' });
     assertNoSession(response);
     assert.equal(snapshot(), before, `${conflict}: rejection must not modify users or links`);
+  }
+
+  // Members without a social account are pointed to email, or to SMS when that is all they have.
+  for (const [data, methods] of [
+    [{ loginEmail: 'a@example.test', phoneVerified: true }, 'email'],
+    [{ phoneVerified: true }, 'sms'],
+    [{ metadata: { memberImports: [{ source: 'hapbbi', action: 'create' }] } }, 'sms'],
+    [{ phoneVerified: false }, ''],
+  ]) {
+    reset();
+    seedUser('existing-user', { phone: profile.phone, ...data });
+    const back = new URL((await callback('kakao')).headers.location);
+    assert.equal(back.pathname, '/login');
+    assert.equal(back.searchParams.get('methods'), methods);
+    assert.equal(users.length, 1);
   }
 
   // New Google users with no phone, birthday or email can still enter profile completion.
@@ -196,7 +221,7 @@ try {
   assertSession(await callback('google'), users[0].id);
   assert.equal(users[0].name, '');
   assert.equal(users[0].phoneVerified, false);
-  console.log('Social login: all 3 providers ignore unrelated sessions; existing links preserved; withdrawn/blocked owners rejected; email/CI merging rejected; new signup passed.');
+  console.log('Social login: all 3 providers ignore unrelated sessions; existing links preserved; withdrawn/blocked owners rejected; same email/CI/phone rejected with a pointer to the existing login; new signup passed.');
 } finally {
   await app?.close();
   rmSync(output, { recursive: true, force: true });

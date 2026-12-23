@@ -32,7 +32,7 @@ function applyInterceptors(instance: AxiosInstance) {
           method: method?.toUpperCase(),
           url: url,
           query: params,
-          body: trySerialize(data),
+          body: (config as any).sensitiveBody ? '***' : trySerialize(data),
         },
       });
 

@@ -55,11 +55,13 @@ try {
       if (endpoint === '/auth/me') { status = state.loggedIn ? 200 : 401; body = state.loggedIn ? state.user : {}; }
       else if (endpoint === '/auth/refresh') status = 401;
       else if (endpoint === '/auth/email/status') body = { enabled: state.enabled, turnstileSiteKey: state.siteKey ?? null };
-      else if (endpoint.endsWith('/request') && endpoint.startsWith('/auth/email/')) {
+      else if (endpoint === '/auth/sms/status') body = { enabled: state.smsEnabled === true, turnstileSiteKey: state.siteKey ?? null };
+      else if (endpoint.endsWith('/request') && /^\/auth\/(email|sms)\//.test(endpoint)) {
         state.requests.push({ endpoint, body: req.postDataJSON() });
         body = { challengeId: 'a'.repeat(64), expiresIn: 300, retryAfter: state.retryAfter ?? 60 };
-      } else if (endpoint.endsWith('/verify') && endpoint.startsWith('/auth/email/')) {
+      } else if (endpoint.endsWith('/verify') && /^\/auth\/(email|sms)\//.test(endpoint)) {
         const data = req.postDataJSON();
+        state.verified = { endpoint, body: data };
         if (data.code !== '123456') { status = 400; body = { message: '인증코드가 올바르지 않습니다.' }; }
         else {
           state.loggedIn = true;
@@ -162,6 +164,57 @@ try {
   assert.equal(await blocked.page.getByRole('button', { name: 'Google로 시작하기' }).isEnabled(), true);
   await blocked.ctx.close();
   console.log('Browser: human check gates the send button, renews its token for resend, and explains a blocked script.');
+
+  // 문자 로그인: 이메일 설정이 꺼져 있어도 쓸 수 있고, SSO 파라미터가 authorize 까지 이어진다
+  const sms = await context({ smsEnabled: true, enabled: false, siteKey: 'site-key' });
+  let authorized;
+  await sms.ctx.route('**/api/auth/authorize**', async route => {
+    authorized = new URL(route.request().url());
+    await route.fulfill({ contentType: 'text/html', body: 'authorized' });
+  });
+  await sms.page.goto(origin + '/login?' + params);
+  await sms.page.getByRole('button', { name: '휴대폰 문자로 로그인', exact: true }).click();
+  await sms.page.getByLabel('휴대폰 번호', { exact: true }).fill('010-1234-5678');
+  await sms.page.getByRole('button', { name: '인증코드 받기', exact: true }).click();
+  await sms.page.getByText('문자로 보낸 코드를 입력해주세요.', { exact: false }).waitFor();
+  assert.equal(await sms.page.evaluate(() => window.turnstileOptions.action), 'sms-login');
+  if (process.env.SMS_UI_SCREENSHOT) await sms.page.screenshot({ path: process.env.SMS_UI_SCREENSHOT });
+  await sms.page.getByLabel('6자리 인증코드').fill('123456');
+  await sms.page.getByRole('button', { name: '문자로 로그인', exact: true }).click();
+  await sms.page.waitForURL(url => url.pathname === '/api/auth/authorize');
+  for (const [name, value] of params) assert.equal(authorized.searchParams.get(name), value);
+  assert.equal(sms.state.requests[0].endpoint, '/auth/sms/request');
+  assert.equal(sms.state.requests[0].body.loginPhone, '010-1234-5678');
+  assert.equal(sms.state.verified.endpoint, '/auth/sms/verify');
+  assert.deepEqual(sms.state.verified.body, { loginPhone: '010-1234-5678', challengeId: 'a'.repeat(64), code: '123456' });
+  await sms.ctx.close();
+
+  const smsOff = await context();
+  await smsOff.page.goto(origin + '/login');
+  await smsOff.page.getByLabel('이메일', { exact: true }).waitFor();
+  await smsOff.page.waitForLoadState('networkidle');
+  assert.equal(await smsOff.page.getByRole('button', { name: '휴대폰 문자로 로그인' }).count(), 0);
+  await smsOff.ctx.close();
+  console.log('Browser: SMS login works through SSO, uses its own human-check action, and is hidden when not configured.');
+
+  // 이미 가입한 사람이 다른 소셜로 들어오면 전에 쓰던 수단을 알려 준다. 주소에 넣은 모르는 값은 보이지 않는다
+  const exists = await context();
+  await exists.page.goto(origin + '/login?' + params + '&social_error=exists&methods=naver,%3Cb%3Efake,toString');
+  const notice = exists.page.getByText('이미 가입된 회원입니다.', { exact: false });
+  await notice.waitFor();
+  assert.match(await notice.textContent(), /로그인 수단\(네이버\)으로/);
+  let started;
+  await exists.ctx.route('**/api/auth/naver**', async route => {
+    started = new URL(route.request().url());
+    await route.fulfill({ contentType: 'text/html', body: 'naver' });
+  });
+  await exists.page.getByRole('button', { name: '네이버로 시작하기' }).click();
+  await exists.page.waitForURL(url => url.pathname === '/api/auth/naver');
+  const back = new URL(started.searchParams.get('redirect'));
+  for (const [name, value] of params) assert.equal(back.searchParams.get(name), value);
+  assert.equal(back.searchParams.has('social_error') || back.searchParams.has('methods'), false);
+  await exists.ctx.close();
+  console.log('Browser: a duplicate social signup names the existing login method and keeps SSO parameters.');
 
   const disabled = await context({ enabled: false });
   await disabled.page.goto(origin + '/login');

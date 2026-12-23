@@ -172,6 +172,7 @@ export class AligoProvider {
     receiverPhone: string;
     message: string;
     title?: string;
+    type?: 'SMS' | 'LMS'; // 비우면 알리고가 길이로 정한다
   }) {
     const form = new URLSearchParams();
     form.append('key', process.env.API_ALIGO_API_KEY ?? '');
@@ -180,12 +181,16 @@ export class AligoProvider {
     form.append('receiver', params.receiverPhone.replace(/-/g, ''));
     form.append('msg', params.message);
     if (params.title) form.append('title', params.title);
+    if (params.type) form.append('msg_type', params.type);
 
     let data: any;
     try {
       ({ data } = await axios.post(SMS_URL, form, {
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      }));
+        timeout: 10_000,
+        // 인증번호와 수신 번호가 들어 있어 본문을 로그에 남기지 않는다(axios-logger)
+        sensitiveBody: true,
+      } as any));
     } catch (error) {
       this.logger.error(`Aligo SMS 통신 오류: ${error.message}`);
       throw new InternalServerErrorException(
@@ -194,7 +199,8 @@ export class AligoProvider {
     }
 
     // 알리고 SMS는 result_code가 양수일 때 성공, 음수면 실패 사유가 message에 담긴다.
-    if (Number(data?.result_code) <= 0) {
+    // 모르는 모양의 응답(점검 페이지 등)도 실패로 본다.
+    if (!(Number(data?.result_code) > 0)) {
       this.logger.error(
         `Aligo SMS 발송 실패 [${data?.result_code}]: ${data?.message}`,
       );

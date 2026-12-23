@@ -1,41 +1,42 @@
 import {
   BadRequestException,
   ConflictException,
-  HttpException,
   Inject,
   Injectable,
-  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { createHmac, randomBytes, randomInt } from 'node:crypto';
 import { Redis } from 'ioredis';
 import { Not, Repository } from 'typeorm';
 import { z } from 'zod';
 import { User, UserStatus } from '../users/entities/user.entity.js';
 import { UserSocialAccount } from './entities/user-social-account.entity.js';
 import { RefreshToken } from './entities/refresh-token.entity.js';
-import { rateLimitIp } from '../common/utils/client-ip.util.js';
 import { MAIL_PROVIDER, type MailProvider } from '../mail/providers/mail-provider.js';
-import {
-  CANCEL_EMAIL_CODE,
-  CONSUME_EMAIL_CODE,
-  READY_EMAIL_CODE,
-  RESERVE_EMAIL_CODE,
-} from './email-auth.scripts.js';
+import { hourlyLimit, OneTimeCodes, otpSecret } from './one-time-code.js';
 
 type Purpose = 'login' | 'link';
-const CODE_TTL = 5 * 60;
-const INVALID_CODE = '인증코드가 올바르지 않거나 만료되었습니다. 다시 요청해주세요.';
 const emailSchema = z.string().trim().max(254).email().transform((v) => v.toLowerCase());
 
 @Injectable()
 export class EmailAuthService {
+  private readonly codes: OneTimeCodes;
+
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
-    @Inject('REDIS_CLIENT') private readonly redis: Redis,
+    @Inject('REDIS_CLIENT') redis: Redis,
     @Inject(MAIL_PROVIDER) private readonly mail: MailProvider,
-  ) {}
+  ) {
+    this.codes = new OneTimeCodes(redis, {
+      kind: 'email',
+      isConfigured: () => this.isConfigured(),
+      limits: () => ({
+        perIp: 30, perTarget: 5, global: hourlyLimit(process.env.API_EMAIL_OTP_HOURLY_LIMIT, 300),
+      }),
+      unavailable: '이메일 인증을 잠시 사용할 수 없습니다.',
+      deliveryFailed: '인증 메일을 보내지 못했습니다. 잠시 후 다시 시도해주세요.',
+    });
+  }
 
   private from() {
     return (process.env.API_MAIL_FROM || process.env.API_RESEND_FROM || '').trim();
@@ -45,16 +46,8 @@ export class EmailAuthService {
     return Boolean(
       this.mail.isConfigured() &&
       this.from() &&
-      this.secret().length >= 32,
+      otpSecret().length >= 32,
     );
-  }
-
-  private secret() {
-    return process.env.API_EMAIL_OTP_SECRET || process.env.API_JWT_SECRET || '';
-  }
-
-  private digest(...parts: string[]) {
-    return createHmac('sha256', this.secret()).update(JSON.stringify(parts)).digest('hex');
   }
 
   private email(value: unknown) {
@@ -73,75 +66,25 @@ export class EmailAuthService {
       ? code : null;
   }
 
-  private activeKey(email: string, purpose: Purpose, userId: string) {
-    return `email-auth:active:${this.digest('identity', email, purpose, userId)}`;
-  }
-
-  private async evaluate(script: string, keys: string[], args: (string | number)[]) {
-    if (!this.isConfigured() || this.redis.status !== 'ready') {
-      throw new ServiceUnavailableException('이메일 인증을 잠시 사용할 수 없습니다.');
-    }
-    let timer: ReturnType<typeof setTimeout>;
-    try {
-      return await Promise.race([
-        this.redis.eval(script, keys.length, ...keys, ...args),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Redis timeout')), 3000);
-        }),
-      ]);
-    } catch {
-      throw new ServiceUnavailableException('이메일 인증을 잠시 사용할 수 없습니다.');
-    } finally {
-      clearTimeout(timer!);
-    }
-  }
-
   async requestCode(value: unknown, ip: string, purpose: Purpose, userId = '') {
     const email = this.email(value);
     if (purpose === 'link') await this.requireActiveUser(userId);
-    const challengeId = randomBytes(32).toString('hex');
-    const binding = randomBytes(32).toString('hex');
     const reviewCode = this.reviewCode(email, purpose);
-    const code = reviewCode ?? randomInt(0, 1_000_000).toString().padStart(6, '0');
-    const challengeKey = `email-auth:challenge:${challengeId}`;
-    const activeKey = this.activeKey(email, purpose, userId);
-    const configuredLimit = Number(process.env.API_EMAIL_OTP_HOURLY_LIMIT || 300);
-    const hourlyLimit = Number.isSafeInteger(configuredLimit) && configuredLimit > 0
-      ? configuredLimit : 300;
-    const result = await this.evaluate(RESERVE_EMAIL_CODE, [
-      `email-auth:send-ip:${this.digest('ip', rateLimitIp(ip))}`,
-      `email-auth:send-email:${this.digest('email', email)}`,
-      `email-auth:cooldown:${this.digest('email', email)}`,
-      'email-auth:send-global', activeKey, challengeKey,
-    ], [challengeId, JSON.stringify({
-      email, purpose, userId, attempts: 0, ready: false,
-      binding: this.digest('binding', binding),
-      digest: this.digest('code', challengeId, code),
-    }), CODE_TTL, hourlyLimit]) as number[];
-    if (result[0] !== 1) this.rateLimited(result[1]);
-
-    try {
-      // The review account gets no mail; rate limits and the challenge still apply.
-      if (reviewCode) {
-        const ready = await this.evaluate(READY_EMAIL_CODE, [challengeKey, activeKey], [challengeId]);
-        if (ready !== 1) throw new Error('Challenge expired');
-        return { challengeId, binding, expiresIn: CODE_TTL, retryAfter: 60 };
-      }
-      const intent = purpose === 'link' ? '로그인 이메일 연결' : '로그인';
-      const text = `파란대나무숲 ${intent} 인증코드: ${code}\n\n5분 안에 요청한 화면에 입력해주세요.\n본인이 요청하지 않았다면 이 메일을 무시해주세요. 인증코드를 다른 사람에게 알려주지 마세요.`;
-      // Sent straight through the provider, not MailService: a login code must not be stored.
-      const sent = await this.mail.send({
-        from: this.from(), to: [email], subject: `[파란대나무숲] ${intent} 인증코드`, text,
-        idempotencyKey: `email-login/${challengeId}`,
-      });
-      if (!sent.ok) throw new Error('Email delivery rejected');
-      const ready = await this.evaluate(READY_EMAIL_CODE, [challengeKey, activeKey], [challengeId]);
-      if (ready !== 1) throw new Error('Challenge expired');
-    } catch {
-      await this.evaluate(CANCEL_EMAIL_CODE, [challengeKey, activeKey], [challengeId]).catch(() => {});
-      throw new ServiceUnavailableException('인증 메일을 보내지 못했습니다. 잠시 후 다시 시도해주세요.');
-    }
-    return { challengeId, binding, expiresIn: CODE_TTL, retryAfter: 60 };
+    return this.codes.issue({
+      target: email, ip, purpose, userId, fixedCode: reviewCode,
+      deliver: async (code, challengeId) => {
+        // The review account gets no mail; rate limits and the challenge still apply.
+        if (reviewCode) return;
+        const intent = purpose === 'link' ? '로그인 이메일 연결' : '로그인';
+        const text = `파란대나무숲 ${intent} 인증코드: ${code}\n\n5분 안에 요청한 화면에 입력해주세요.\n본인이 요청하지 않았다면 이 메일을 무시해주세요. 인증코드를 다른 사람에게 알려주지 마세요.`;
+        // Sent straight through the provider, not MailService: a login code must not be stored.
+        const sent = await this.mail.send({
+          from: this.from(), to: [email], subject: `[파란대나무숲] ${intent} 인증코드`, text,
+          idempotencyKey: `email-login/${challengeId}`,
+        });
+        if (!sent.ok) throw new Error('Email delivery rejected');
+      },
+    });
   }
 
   async verifyCode(
@@ -149,19 +92,7 @@ export class EmailAuthService {
     binding: unknown, ip: string, purpose: Purpose, userId = '',
   ) {
     const email = this.email(input.email);
-    if (typeof input.code !== 'string' || !/^\d{6}$/.test(input.code) ||
-      typeof input.challengeId !== 'string' || !/^[a-f0-9]{64}$/.test(input.challengeId) ||
-      typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding)) {
-      throw new BadRequestException(INVALID_CODE);
-    }
-    const result = await this.evaluate(CONSUME_EMAIL_CODE, [
-      `email-auth:challenge:${input.challengeId}`,
-      this.activeKey(email, purpose, userId),
-      `email-auth:verify-ip:${this.digest('ip', rateLimitIp(ip))}`,
-    ], [input.challengeId, this.digest('binding', binding),
-      this.digest('code', input.challengeId, input.code), purpose, userId, email]) as number[];
-    if (result[0] === -1) this.rateLimited(result[1]);
-    if (result[0] !== 1) throw new BadRequestException(INVALID_CODE);
+    await this.codes.consume(input, binding, { target: email, ip, purpose, userId });
     return email;
   }
 
@@ -228,12 +159,5 @@ export class EmailAuthService {
   private async requireActiveUser(userId: string) {
     const user = await this.users.findOneBy({ id: userId });
     if (!user || user.status !== UserStatus.ACTIVE) throw new UnauthorizedException();
-  }
-
-  private rateLimited(retryAfter: number): never {
-    throw new HttpException({
-      message: '인증 요청이 너무 많습니다. 잠시 후 다시 시도해주세요.',
-      retryAfter: Math.max(1, retryAfter),
-    }, 429);
   }
 }

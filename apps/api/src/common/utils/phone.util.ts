@@ -30,3 +30,9 @@ export function parsePhone(raw: string | null | undefined): string | null {
     ? parsed.formatNational().replace(/\D/g, '')
     : parsed.number;
 }
+
+/** 국내 휴대폰 번호면 저장 형식(01012345678), 유선·해외·잘못된 번호면 null. */
+export function parseKoreanMobile(raw: string): string | null {
+  const phone = parsePhone(raw);
+  return phone && /^(010\d{8}|01[16789]\d{7,8})$/.test(phone) ? phone : null;
+}

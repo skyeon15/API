@@ -90,6 +90,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
           paths: [
             'req.body.password',
             'req.body.code',
+            'req.body.loginPhone', // 문자 로그인 번호
             'req.body.challengeId',
             'req.body.token',
             'req.body.turnstileToken',
