@@ -34,7 +34,7 @@ const EDITABLE_FIELDS = [
   // (`/sso/payments/*`). 비어 있으면 그 서비스는 정기결제를 쓸 수 없다.
   'payappSellerId',
   // 로그인 통과 요건: 적힌 서비스(clientId)의 관리자만 이 클라이언트로 로그인한다
-  'requiredAdminOf',
+  'requiredAccessOf',
   // 승인제 표시: 관리 콘솔이 접근 허용 목록을 보여줄지만 정한다(로그인은 막지 않는다)
   'requireApproval',
 ] as const;
@@ -69,7 +69,7 @@ export class SsoAdminController {
       requiredScopes: body.requiredScopes ?? ['openid', 'profile'],
       autoGrant: body.autoGrant ?? false,
       payappSellerId: body.payappSellerId ?? null,
-      requiredAdminOf: body.requiredAdminOf || null,
+      requiredAccessOf: body.requiredAccessOf || null,
       requireApproval: body.requireApproval ?? false,
       ...(body.primaryColor ? { primaryColor: body.primaryColor } : {}),
     });

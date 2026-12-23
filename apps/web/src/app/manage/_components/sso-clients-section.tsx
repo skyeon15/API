@@ -46,7 +46,7 @@ interface SsoClient {
   /** 이 서비스의 수납 판매자 계정(payapp_sellers.id). 정기결제를 안 쓰면 비어 있다 */
   payappSellerId?: string | null;
   /** 로그인 통과 요건: 여기 적힌 서비스(clientId)의 관리자만 로그인할 수 있다 */
-  requiredAdminOf?: string | null;
+  requiredAccessOf?: string | null;
   /** 승인제: 켜면 접근 허용 목록을 보여준다. 로그인은 막지 않고 서비스가 hasServiceAccess 로 막는다 */
   requireApproval?: boolean;
   createdAt: string;
@@ -67,7 +67,7 @@ interface ClientForm {
   logoUrl: string;
   primaryColor: string;
   payappSellerId: string;
-  requiredAdminOf: string;
+  requiredAccessOf: string;
 }
 
 const EMPTY_FORM: ClientForm = {
@@ -78,7 +78,7 @@ const EMPTY_FORM: ClientForm = {
   logoUrl: '',
   primaryColor: '',
   payappSellerId: '',
-  requiredAdminOf: '',
+  requiredAccessOf: '',
 };
 
 export function SsoClientsSection() {
@@ -135,7 +135,7 @@ export function SsoClientsSection() {
       logoUrl: client.logoUrl ?? '',
       primaryColor: client.primaryColor ?? '',
       payappSellerId: client.payappSellerId ?? '',
-      requiredAdminOf: client.requiredAdminOf ?? '',
+      requiredAccessOf: client.requiredAccessOf ?? '',
     });
     setFormError('');
     setFormOpen(true);
@@ -175,7 +175,7 @@ export function SsoClientsSection() {
         autoGrant: form.autoGrant,
         logoUrl: form.logoUrl.trim() || null,
         payappSellerId: form.payappSellerId || null,
-        requiredAdminOf: form.requiredAdminOf || null,
+        requiredAccessOf: form.requiredAccessOf || null,
         ...(form.primaryColor.trim()
           ? { primaryColor: form.primaryColor.trim() }
           : {}),
@@ -511,20 +511,20 @@ export function SsoClientsSection() {
                 <Label>로그인 통과 요건</Label>
                 <select
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm"
-                  value={form.requiredAdminOf}
+                  value={form.requiredAccessOf}
                   onChange={(e) =>
-                    setForm({ ...form, requiredAdminOf: e.target.value })
+                    setForm({ ...form, requiredAccessOf: e.target.value })
                   }
                 >
                   <option value="">없음 (누구나 로그인)</option>
                   {clients.map((client) => (
                     <option key={client.id} value={client.clientId}>
-                      {client.clientName} 관리자만
+                      {client.clientName} 접근 허용된 사람만
                     </option>
                   ))}
                 </select>
                 <p className="text-xs text-muted-foreground">
-                  고른 서비스의 관리자로 지정된 계정만 이 서비스에 로그인할 수 있습니다.
+                  고른 서비스에 접근이 허용된 계정(관리자 포함)만 이 서비스에 로그인할 수 있습니다.
                   자체 권한 화면이 없는 도구에 씁니다.
                 </p>
               </div>

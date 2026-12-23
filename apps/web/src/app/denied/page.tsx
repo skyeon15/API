@@ -1,7 +1,7 @@
 'use client';
 
-// 로그인 통과 요건(서비스 관리자)을 못 채운 회원에게 보여 주는 안내 화면.
-// API 의 `/auth/authorize` 가 코드를 내주지 않고 이리로 보낸다(`oauth_clients.requiredAdminOf`).
+// 로그인 통과 요건(서비스 접근 허용)을 못 채운 회원에게 보여 주는 안내 화면.
+// API 의 `/auth/authorize` 가 코드를 내주지 않고 이리로 보낸다(`oauth_clients.requiredAccessOf`).
 // 서비스로는 되돌려보내지 않는다 — 권한은 플랫폼 관리자가 관리 콘솔에서 준다.
 
 import { Suspense, useEffect, useState } from 'react';

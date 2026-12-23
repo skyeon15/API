@@ -55,12 +55,13 @@ export class OauthClient extends BaseEntity {
   payappSellerId: string | null;
 
   /**
-   * 로그인 통과 요건: 여기 적힌 서비스(`oauth_clients.clientId`)의 **관리자**
-   * (`oauth_client_admins`)만 이 클라이언트로 로그인할 수 있다. 비어 있으면 누구나 통과한다.
+   * 로그인 통과 요건: 여기 적힌 서비스(`oauth_clients.clientId`)에 **접근 허용된 사람**
+   * (관리자이거나 `oauth_client_access` 목록에 있음)만 이 클라이언트로 로그인할 수 있다.
+   * 비어 있으면 누구나 통과한다.
    * 검사는 `AuthService.assertClientAccess` 한 곳에서 한다(authorize·토큰 교환·갱신).
    */
   @Column({ type: 'varchar', nullable: true })
-  requiredAdminOf: string | null;
+  requiredAccessOf: string | null;
 
   /**
    * 승인제 표시: 접근 허용된 사람만 쓰는 직원용 전산이라는 뜻이다. 관리 콘솔이 접근 허용

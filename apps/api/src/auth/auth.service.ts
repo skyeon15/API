@@ -260,15 +260,20 @@ export class AuthService {
   /**
    * 통과 요건이 걸린 클라이언트면 요건을 채운 회원만 지나간다.
    *
-   * `oauth_clients.requiredAdminOf` 에 서비스(clientId)가 적혀 있으면 **그 서비스의 관리자**
-   * (`oauth_client_admins`)만 이 클라이언트로 로그인할 수 있다. 자체 권한 화면이 없는 기성
-   * 도구(Cloudflare Access 뒤의 사내 도구 등)를 «저 서비스 관리자만» 쓰게 할 때 쓴다 —
-   * 그런 도구는 userinfo 의 `isServiceAdmin` 을 보고 스스로 막지 못한다.
-   * 자기 clientId 를 적으면 그 클라이언트의 관리자 명단이 곧 출입 명단이 된다.
+   * `oauth_clients.requiredAccessOf` 에 서비스(clientId)가 적혀 있으면 **그 서비스에 접근 허용된
+   * 사람**(관리자 `oauth_client_admins` 이거나 접근 허용 목록 `oauth_client_access` 에 있음 —
+   * userinfo 의 `hasServiceAccess` 와 같은 기준)만 이 클라이언트로 로그인할 수 있다.
+   * 자체 권한 화면이 없는 기성 도구(Cloudflare Access 뒤의 사내 도구 등)에 쓴다 —
+   * 그런 도구는 userinfo 의 `hasServiceAccess` 를 보고 스스로 막지 못한다.
+   * 자기 clientId 를 적으면 그 클라이언트의 접근 허용 목록이 곧 출입 명단이 된다.
    */
   private async assertClientAccess(client: OauthClient, userId: string) {
-    if (!client.requiredAdminOf) return;
-    if (!(await this.isClientAdmin(client.requiredAdminOf, userId))) {
+    if (!client.requiredAccessOf) return;
+    const service = client.requiredAccessOf;
+    const allowed =
+      (await this.isClientAdmin(service, userId)) ||
+      (await this.hasClientAccess(service, userId));
+    if (!allowed) {
       throw new ForbiddenException('이 서비스를 이용할 권한이 없습니다.');
     }
   }
