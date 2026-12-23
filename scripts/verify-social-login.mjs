@@ -99,14 +99,19 @@ try {
   };
   const snapshot = () => JSON.stringify({ users, accounts, refreshTokens, writes });
   const callback = async (provider, sessionId, status = 302) => {
-    const query = { code: 'fixture-code', state: 'https://platform.example/profile',
-      finalRedirect: 'https://platform.example/profile' };
-    let req = http.get(`/auth/${provider}/callback`).query(query).set({
-      'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'platform.example',
-    });
-    if (sessionId) req = req.set('Cookie', `access_token=${jwt.sign({ sub: sessionId })}`);
-    return req.expect(status);
+    const forwarded = { 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'platform.example' };
+    // The callback only counts in the browser that started the login.
+    const started = await http.get(`/auth/${provider}`)
+      .query({ redirect: 'https://platform.example/profile' }).set(forwarded).expect(302);
+    const state = new URL(started.headers.location).searchParams.get('state');
+    const cookies = [started.headers['set-cookie'][0].split(';')[0]];
+    if (sessionId) cookies.push(`access_token=${jwt.sign({ sub: sessionId })}`);
+    return http.get(`/auth/${provider}/callback`).query({ code: 'fixture-code', state })
+      .set(forwarded).set('Cookie', cookies.join('; ')).expect(status);
   };
+  // The used state cookie is cleared, but no session may be issued.
+  const assertNoSession = (response, message) => assert.ok(
+    !(response.headers['set-cookie'] ?? []).some(cookie => /^(access|refresh)_token=/.test(cookie)), message);
   const assertSession = (response, userId) => {
     assert.equal(response.headers.location, 'https://platform.example/profile');
     const cookies = response.headers['set-cookie'];
@@ -154,7 +159,7 @@ try {
       accounts.push({ provider, providerUserId: profile.providerUserId, userId: owner.id });
       const before = snapshot();
       const response = await callback(provider, undefined, 401);
-      assert.equal(response.headers['set-cookie'], undefined, `${status}/${provider}: no session cookie`);
+      assertNoSession(response, `${status}/${provider}: no session cookie`);
       assert.equal(snapshot(), before, `${status}/${provider}: rejection must not issue tokens or modify data`);
     }
   }
@@ -181,7 +186,7 @@ try {
     const before = snapshot();
     const response = await callback('naver', 'existing-user', 400);
     assert.match(response.body.message, /기존 로그인 수단/);
-    assert.equal(response.headers['set-cookie'], undefined);
+    assertNoSession(response);
     assert.equal(snapshot(), before, `${conflict}: rejection must not modify users or links`);
   }
 

@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Test } from '@nestjs/testing';
 import { JwtModule } from '@nestjs/jwt';
 import { getRepositoryToken } from '@nestjs/typeorm';
+import cookieParser from 'cookie-parser';
 import request from 'supertest';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -53,6 +54,7 @@ try {
     ],
   }).compile();
   app = module.createNestApplication({ logger: false });
+  app.use(cookieParser());
   await app.init();
   const http = request(app.getHttpServer());
   const forwarded = {
@@ -99,19 +101,56 @@ try {
     assert.equal(kakao.searchParams.get('redirect_uri'), callbackUrl);
     assert.equal(kakao.searchParams.get('response_type'), 'code');
     assert.equal(kakao.searchParams.get('scope'), null, 'SSO scope must not become Kakao consent');
-    assert.deepEqual(kakao.searchParams.getAll('state'), [expectedRedirect]);
+    // The return address stays in this browser's signed cookie; Kakao only sees an opaque state.
+    const [state, ...rest] = kakao.searchParams.getAll('state');
+    assert.match(state, /^[0-9a-f]{32}$/);
+    assert.equal(rest.length, 0);
+    const stateCookie = response.headers['set-cookie'][0].split(';')[0];
     assert.deepEqual([...kakao.searchParams.keys()].sort(), [
       'client_id', 'redirect_uri', 'response_type', 'state',
     ]);
     const callback = await http.get('/auth/kakao/callback').query({
       code: 'fixture-code',
-      state: kakao.searchParams.get('state'),
-    }).set(forwarded).expect(302);
+      state,
+    }).set(forwarded).set('Cookie', stateCookie).expect(302);
     assert.equal(callback.headers.location, expectedRedirect);
-    assert.equal(callback.headers['set-cookie'].length, 2);
+    assert.equal(callback.headers['set-cookie'].filter(c => /^(access|refresh)_token=/.test(c)).length, 2);
   }
   assert.equal(profileCalls.length, redirects.length);
   assert.ok(profileCalls.every(call => call.code === 'fixture-code' && call.callbackUrl === callbackUrl));
+
+  // Login CSRF: a callback this browser did not start must not sign anyone in, for any provider.
+  for (const provider of ['kakao', 'naver', 'google']) {
+    const begin = async (redirect) => {
+      const res = await http.get(`/auth/${provider}`).query({ redirect }).set(forwarded).expect(302);
+      return { state: new URL(res.headers.location).searchParams.get('state'), cookie: res.headers['set-cookie'][0].split(';')[0] };
+    };
+    const mine = await begin('https://platform.example/profile');
+    const theirs = await begin('https://platform.example/profile');
+    const otherProvider = provider === 'kakao' ? 'naver' : 'kakao';
+    const before = profileCalls.length;
+    for (const [route, state, cookie] of [
+      [provider, theirs.state, undefined],
+      [provider, theirs.state, mine.cookie],
+      [provider, undefined, mine.cookie],
+      [provider, mine.state, 'social_state=forged'],
+      [otherProvider, mine.state, mine.cookie],
+    ]) {
+      const req = http.get(`/auth/${route}/callback`).query({ code: 'attacker-code', ...(state && { state }) }).set(forwarded);
+      const res = await (cookie ? req.set('Cookie', cookie) : req).expect(302);
+      assert.equal(res.headers.location, 'https://platform.example/login?social_error=expired');
+      assert.ok(!(res.headers['set-cookie'] ?? []).some(c => c.startsWith('access_token=')));
+    }
+    assert.equal(profileCalls.length, before, 'a rejected callback must not reach the provider');
+    // Open redirect: anything outside the platform falls back to the profile page.
+    for (const bad of ['https://evil.example/x', '//evil.example', '/\\evil.example', 'javascript:alert(1)',
+      'https://platform.example.evil.example/', 'https://platform.example@evil.example/']) {
+      const { cookie } = await begin(bad);
+      const payload = JSON.parse(Buffer.from(cookie.split('.')[1], 'base64url'));
+      assert.equal(payload.redirect, 'https://platform.example/profile', bad);
+      assert.equal(payload.sub, undefined, 'the state token must not work as a session');
+    }
+  }
   console.log(`Kakao login: ${redirects.length} authorization/callback flows passed; SSO scope stays inside state.`);
 } finally {
   await app?.close();

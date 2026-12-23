@@ -44,6 +44,7 @@ import {
 } from '../common/utils/session-token.util.js';
 import { resolveApiBaseUrl } from '../common/utils/request-url.util.js';
 import { COOKIE_OPTIONS, setSessionCookies } from './session-cookie.util.js';
+import { consumeSocialState, issueSocialState } from './social-state.util.js';
 import { LegalConsentsService } from '../legal/legal-consents.service.js';
 
 
@@ -445,6 +446,26 @@ export class AuthController {
     return `${origin}/profile`;
   }
 
+  private beginSocialLogin(
+    req: any,
+    res: any,
+    provider: SocialProvider,
+    redirect?: string,
+  ): string {
+    return issueSocialState(
+      this.jwtService,
+      req,
+      res,
+      provider,
+      redirect || this.resolveDefaultRedirect(req),
+    );
+  }
+
+  /** 이 브라우저가 시작하지 않았거나 10분이 지난 콜백. 로그인시키지 않고 다시 시작하게 한다. */
+  private socialStateExpired(res: any) {
+    return res.redirect(`${CONFIG.WEB_URL}/login?social_error=expired`);
+  }
+
 
   @ApiExcludeEndpoint()
   @Get('kakao')
@@ -456,9 +477,8 @@ export class AuthController {
     const callbackUrl = encodeURIComponent(
       `${resolveApiBaseUrl(req)}/auth/kakao/callback`,
     );
-    const state = redirect || this.resolveDefaultRedirect(req);
-    // SSO 복귀 주소의 scope·state가 카카오 인가 요청의 쿼리로 섞이지 않게 보존한다.
-    const kakaoAuthUrl = `https://kauth.kakao.com/oauth/authorize?client_id=${CONFIG.KAKAO.CLIENT_ID}&redirect_uri=${callbackUrl}&response_type=code&state=${encodeURIComponent(state)}`;
+    const state = this.beginSocialLogin(req, res, SocialProvider.KAKAO, redirect);
+    const kakaoAuthUrl = `https://kauth.kakao.com/oauth/authorize?client_id=${CONFIG.KAKAO.CLIENT_ID}&redirect_uri=${callbackUrl}&response_type=code&state=${state}`;
     return res.redirect(kakaoAuthUrl);
   }
 
@@ -470,8 +490,9 @@ export class AuthController {
     @Req() req: any,
     @Res({ passthrough: true }) res: any,
   ) {
+    const finalRedirect = consumeSocialState(this.jwtService, req, res, SocialProvider.KAKAO, state);
+    if (!finalRedirect) return this.socialStateExpired(res);
     const callbackUrl = `${resolveApiBaseUrl(req)}/auth/kakao/callback`;
-    const finalRedirect = state;
 
     const profile = await this.authService.getKakaoProfile(code, callbackUrl);
     if (await this.handleSocialLink(req, res, SocialProvider.KAKAO, profile)) return;
@@ -498,7 +519,7 @@ export class AuthController {
       maxAge: 30 * 24 * 60 * 60 * 1000,
     });
 
-    return res.redirect(finalRedirect || `${CONFIG.WEB_URL}/profile`);
+    return res.redirect(finalRedirect);
   }
 
   @ApiExcludeEndpoint()
@@ -508,16 +529,9 @@ export class AuthController {
     @Req() req: any,
     @Query('redirect') redirect?: string,
   ) {
-    const state = Math.random().toString(36).substring(2, 12);
-    const finalRedirect = redirect || this.resolveDefaultRedirect(req);
-    // 🔴 finalRedirect 를 그대로 이어 붙이면 안 된다. SSO 흐름에서는 이 값이
-    //    `.../login?client_id=..&redirect_uri=..&scope=..&state=..` 처럼 쿼리를 달고 오는데,
-    //    인코딩하지 않으면 네이버가 콜백할 때 Express 가 `&` 에서 쪼개 버린다 —
-    //    finalRedirect 는 client_id 까지만 남고, redirect_uri 가 사라져 서비스로 돌아가지
-    //    못하며(`/profile` 로 떨어진다), 게다가 서비스의 state 가 네이버 자신의 state 와
-    //    충돌해 토큰 교환까지 망가진다.
+    const state = this.beginSocialLogin(req, res, SocialProvider.NAVER, redirect);
     const callbackUrl = encodeURIComponent(
-      `${resolveApiBaseUrl(req)}/auth/naver/callback?finalRedirect=${encodeURIComponent(finalRedirect)}`,
+      `${resolveApiBaseUrl(req)}/auth/naver/callback`,
     );
     const naverAuthUrl = `https://nid.naver.com/oauth2.0/authorize?client_id=${CONFIG.NAVER.CLIENT_ID}&redirect_uri=${callbackUrl}&response_type=code&state=${state}`;
     return res.redirect(naverAuthUrl);
@@ -528,10 +542,11 @@ export class AuthController {
   async naverCallback(
     @Query('code') code: string,
     @Query('state') state: string,
-    @Query('finalRedirect') finalRedirect: string,
     @Req() req: any,
     @Res({ passthrough: true }) res: any,
   ) {
+    const finalRedirect = consumeSocialState(this.jwtService, req, res, SocialProvider.NAVER, state);
+    if (!finalRedirect) return this.socialStateExpired(res);
     const profile = await this.authService.getNaverProfile(code, state);
     if (await this.handleSocialLink(req, res, SocialProvider.NAVER, profile)) return;
     const user = await this.authService.findOrCreateSocialUser(
@@ -557,7 +572,7 @@ export class AuthController {
       maxAge: 30 * 24 * 60 * 60 * 1000,
     });
 
-    return res.redirect(finalRedirect || `${CONFIG.WEB_URL}/profile`);
+    return res.redirect(finalRedirect);
   }
 
   @ApiExcludeEndpoint()
@@ -567,13 +582,11 @@ export class AuthController {
     @Req() req: any,
     @Query('redirect') redirect?: string,
   ) {
-    const finalRedirect = redirect || this.resolveDefaultRedirect(req);
-    // 구글은 등록된 redirect_uri 와 쿼리스트링까지 정확히 일치해야 하므로,
-    // finalRedirect 는 쿼리 대신 state 로 전달한다(카카오와 동일 방식).
+    const state = this.beginSocialLogin(req, res, SocialProvider.GOOGLE, redirect);
     const callbackUrl = encodeURIComponent(
       `${resolveApiBaseUrl(req)}/auth/google/callback`,
     );
-    const googleAuthUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${CONFIG.GOOGLE.CLIENT_ID}&redirect_uri=${callbackUrl}&response_type=code&scope=openid%20profile%20email&state=${encodeURIComponent(finalRedirect)}`;
+    const googleAuthUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${CONFIG.GOOGLE.CLIENT_ID}&redirect_uri=${callbackUrl}&response_type=code&scope=openid%20profile%20email&state=${state}`;
     return res.redirect(googleAuthUrl);
   }
 
@@ -585,7 +598,8 @@ export class AuthController {
     @Req() req: any,
     @Res({ passthrough: true }) res: any,
   ) {
-    const finalRedirect = state;
+    const finalRedirect = consumeSocialState(this.jwtService, req, res, SocialProvider.GOOGLE, state);
+    if (!finalRedirect) return this.socialStateExpired(res);
     const callbackUrl = `${resolveApiBaseUrl(req)}/auth/google/callback`;
 
     const profile = await this.authService.getGoogleProfile(code, callbackUrl);
@@ -613,7 +627,7 @@ export class AuthController {
       maxAge: 30 * 24 * 60 * 60 * 1000,
     });
 
-    return res.redirect(finalRedirect || `${CONFIG.WEB_URL}/profile`);
+    return res.redirect(finalRedirect);
   }
 
   @ApiExcludeEndpoint()

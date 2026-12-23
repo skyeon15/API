@@ -98,10 +98,16 @@ try {
     const req = http.post(`/auth/social/link/${provider}`);
     return cookie ? req.set('Cookie', cookie) : req;
   };
-  const callback = (provider, cookies) => http.get(`/auth/${provider}/callback`)
-    .query({ code: 'fixture-code', state: 'https://platform.example/profile', finalRedirect: 'https://platform.example/profile' })
-    .set({ 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'platform.example' })
-    .set('Cookie', cookies.filter(Boolean).join('; '));
+  const forwarded = { 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'platform.example' };
+  const callback = async (provider, cookies, status = 302) => {
+    const begun = await http.get(`/auth/${provider}`)
+      .query({ redirect: 'https://platform.example/profile' }).set(forwarded).expect(302);
+    return http.get(`/auth/${provider}/callback`)
+      .query({ code: 'fixture-code', state: new URL(begun.headers.location).searchParams.get('state') })
+      .set(forwarded)
+      .set('Cookie', [...cookies, cookieValue(begun, 'social_state')].filter(Boolean).join('; '))
+      .expect(status);
+  };
   const landing = (response) => new URL(response.headers.location);
 
   // Starting requires a signed-in browser and a provider with a web flow.
@@ -121,7 +127,7 @@ try {
     // The marker must never work as a session.
     await http.get('/auth/social').set('Cookie', `access_token=${marker.split('=')[1]}`).expect(401);
 
-    let response = await callback(provider, [session('member'), marker]).expect(302);
+    let response = await callback(provider, [session('member'), marker]);
     assert.equal(landing(response).pathname, '/profile');
     assert.equal(landing(response).searchParams.get('social_linked'), provider);
     assert.deepEqual(accounts.map(a => [a.userId, a.provider, a.providerUserId]), [['member', provider, 'incoming-social-id']]);
@@ -130,11 +136,11 @@ try {
     assert.equal(cookieValue(response, 'social_link'), 'social_link=', `${provider}: marker is single use`);
 
     // Without the marker the same callback is an ordinary login as that member.
-    response = await callback(provider, []).expect(302);
+    response = await callback(provider, []);
     assert.equal(jwt.verify(decodeURIComponent(cookieValue(response, 'access_token').split('=')[1])).sub, 'member');
 
     // Linking again is a no-op, not a duplicate row.
-    response = await callback(provider, [session('member'), marker]).expect(302);
+    response = await callback(provider, [session('member'), marker]);
     assert.equal(landing(response).searchParams.get('social_linked'), provider);
     assert.equal(accounts.length, 1);
 
@@ -143,7 +149,7 @@ try {
     seedUser('member');
     seedUser('owner');
     accounts.push({ userId: 'owner', provider, providerUserId: 'incoming-social-id' });
-    response = await callback(provider, [session('member'), marker]).expect(302);
+    response = await callback(provider, [session('member'), marker]);
     assert.equal(landing(response).searchParams.get('social_error'), '이미 다른 회원에 연결된 계정입니다.');
     assert.deepEqual(accounts.map(a => a.userId), ['owner']);
     assert.equal(cookieValue(response, 'access_token'), null, `${provider}: a refused link must not sign in as the owner`);
@@ -152,14 +158,14 @@ try {
     reset();
     seedUser('member');
     accounts.push({ userId: 'member', provider, providerUserId: 'older-social-id' });
-    response = await callback(provider, [session('member'), marker]).expect(302);
+    response = await callback(provider, [session('member'), marker]);
     assert.match(landing(response).searchParams.get('social_error'), /이미 연결되어/);
     assert.equal(accounts.length, 1);
 
     // A withdrawn member cannot gain a login method.
     reset();
     seedUser('member', { status: 'WITHDRAWN' });
-    response = await callback(provider, [marker]).expect(302);
+    response = await callback(provider, [marker]);
     assert.ok(landing(response).searchParams.get('social_error'));
     assert.equal(accounts.length, 0);
 
@@ -174,7 +180,7 @@ try {
       reset();
       seedUser('member');
       seedUser('someone-else');
-      response = await callback(provider, cookies).expect(302);
+      response = await callback(provider, cookies);
       assert.equal(landing(response).searchParams.get('social_linked'), null, `${provider}: ${label}`);
       assert.ok(!accounts.some(a => a.userId === 'member'), `${provider}: ${label} must not link`);
     }

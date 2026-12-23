@@ -72,6 +72,7 @@ function LoginForm() {
     // 소셜 로그인 후 다시 이 페이지로 돌아오도록 설정 (redirect 파라미터 유지)
     const returnUrl = new URL(window.location.href);
     returnUrl.searchParams.set('redirect', redirectPath);
+    returnUrl.searchParams.delete('social_error');
     window.location.href = `${API_BASE}/auth/${provider}?redirect=${encodeURIComponent(returnUrl.toString())}`;
   };
 
@@ -96,6 +97,11 @@ function LoginForm() {
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-6">
+          {searchParams.get('social_error') && (
+            <p role="alert" className="text-sm text-center text-destructive">
+              로그인 시간이 지났거나 처음 시작한 브라우저가 아닙니다. 다시 시도해 주세요.
+            </p>
+          )}
           <div className="grid grid-cols-1 gap-2">
             <Button
               variant="outline"
