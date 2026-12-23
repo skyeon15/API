@@ -53,10 +53,11 @@ try {
     { id: 'outsider', name: '외부인', email: 'outsider@example.test', status: 'ACTIVE' },
   ];
   const clients = [
-    { clientId: 'paran-marketing', clientSecret: 'marketing-secret', redirectUris: ['https://mkt.example/api/auth/callback'], requiredAdminOf: null },
-    { clientId: 'paperclip', clientSecret: 'paperclip-secret', redirectUris: [CALLBACK], requiredAdminOf: 'paran-marketing' },
+    { clientId: 'paran-marketing', clientSecret: 'marketing-secret', redirectUris: ['https://mkt.example/api/auth/callback'], requiredAccessOf: null },
+    { clientId: 'paperclip', clientSecret: 'paperclip-secret', redirectUris: [CALLBACK], requiredAccessOf: 'paran-marketing' },
   ];
   let admins;
+  let access = [];
   const refreshTokens = [];
   const kv = new Map();
   const redis = {
@@ -68,6 +69,7 @@ try {
   const clientRepo = { findOneBy: async (where) => clients.find(c => matches(c, where)) ?? null };
   const grantRepo = { findOneBy: async () => null, create: (data) => ({ ...data, save: async () => {} }) };
   const adminRepo = { countBy: async (where) => admins.filter(a => matches(a, where)).length };
+  const accessRepo = { countBy: async (where) => access.filter(a => matches(a, where)).length };
   const refreshRepo = {
     create: (data) => data,
     save: async (data) => { refreshTokens.push(data); return data; },
@@ -98,7 +100,7 @@ try {
         { provide: getRepositoryToken(OauthClient), useValue: clientRepo },
         { provide: getRepositoryToken(OauthGrant), useValue: grantRepo },
         { provide: getRepositoryToken(OauthClientAdmin), useValue: adminRepo },
-        { provide: getRepositoryToken(OauthClientAccess), useValue: { countBy: async () => 0 } },
+        { provide: getRepositoryToken(OauthClientAccess), useValue: accessRepo },
         { provide: 'REDIS_CLIENT', useValue: redis },
         { provide: LegalConsentsService, useValue: { marketingPromptFor: async () => null, marketingState: async () => null } },
       ],
@@ -213,7 +215,7 @@ try {
     await send(http.post('/auth/token').type('form').send({ grant_type: 'authorization_code', code: 'x', redirect_uri: CALLBACK })).expect(401);
   }
 
-  // ── Access requirement: only administrators of the named service pass ──
+  // ── Access requirement: only members allowed on the named service pass (admins or access list) ──
   kv.clear();
   response = await authorize(http, { user: 'outsider', state: 's' }).expect(302);
   assert.equal(response.headers.location, 'https://platform.example/denied?client_id=paperclip');
@@ -236,6 +238,15 @@ try {
   admins = [{ clientId: 'paperclip', userId: 'outsider' }];
   response = await authorize(http, { user: 'outsider', state: 's' }).expect(302);
   assert.ok(response.headers.location.startsWith('https://platform.example/denied'));
+  // A non-admin on the named service's access list passes; access to the gated client itself does not count.
+  admins = [];
+  access = [{ clientId: 'paperclip', userId: 'outsider' }];
+  response = await authorize(http, { user: 'outsider', state: 's' }).expect(302);
+  assert.ok(response.headers.location.startsWith('https://platform.example/denied'));
+  access = [{ clientId: 'paran-marketing', userId: 'outsider' }];
+  response = await authorize(http, { user: 'outsider', state: 's' }).expect(302);
+  assert.ok(response.headers.location.startsWith(CALLBACK), 'a member on the access list must get a code');
+  access = [];
 
   // ── Discovery ──────────────────────────────────────────────────────────
   const discovery = (await http.get('/.well-known/openid-configuration').expect(200)).body;

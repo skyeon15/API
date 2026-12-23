@@ -45,7 +45,7 @@ Cloudflare Access 의 Generic OIDC IdP 로 이 SSO 를 붙일 수 있게 표준�
 - `POST /auth/token`: 본문은 JSON·`application/x-www-form-urlencoded` 둘 다, 클라이언트 인증은 본문(`client_id`·`client_secret`) 또는 `Authorization: Basic`(본문이 우선)
 - `GET /auth/authorize`: `nonce` 를 받으면 id_token 의 `nonce` 로 돌려준다(로그인·가입·동의 화면을 거쳐도 유지 — `apps/web/lib/auth-redirect.ts`). `state` 는 **인코딩해서** 돌려준다(예전엔 디코딩된 값을 그대로 붙여 `+`·`=`·`&` 가 든 state 가 깨졌다)
 - 🔴 Cloudflare 는 userinfo 를 부르지 않고 **id_token 의 `email` 클레임으로 사용자를 식별**한다. scope 에 `email` 이 있어야 하고(클라이언트 `allowedScopes` 에도), `users.email` 이 비어 있는 회원은 로그인하지 못한다. `users.email` 은 본인이 고칠 수 있는 연락처라 **Cloudflare 정책을 이메일 값으로 걸면 안 된다** — 누가 통과하는지는 아래 통과 요건으로 플랫폼에서 정한다
-- **로그인 통과 요건 `oauth_clients.requiredAdminOf`**: 서비스(clientId)를 적어 두면 **그 서비스의 관리자(`oauth_client_admins`)만** 이 클라이언트로 로그인한다. 자체 권한 화면이 없는 기성 도구를 «저 서비스 관리자만» 쓰게 하는 장치다(예: Paperclip 용 클라이언트에 `paran-marketing`). 검사는 `AuthService.assertClientAccess` 한 곳 — authorize(코드를 내주지 않고 web `/denied?client_id=` 안내 화면으로), 토큰 교환·갱신(403). 비어 있으면(기존 클라이언트 전부) 누구나 통과한다. 관리 콘솔 `/manage` SSO 섹션의 «로그인 통과 요건»에서 고른다. 서비스가 자체로 관리하는 권한(파란마케팅의 직원 `staff.enabled` 등)은 플랫폼이 모른다 — 플랫폼이 아는 서비스별 권한은 관리자 명단뿐이다
+- **로그인 통과 요건 `oauth_clients.requiredAccessOf`**: 서비스(clientId)를 적어 두면 **그 서비스에 접근 허용된 사람(관리자 `oauth_client_admins` 이거나 접근 허용 목록 `oauth_client_access` — userinfo 의 `hasServiceAccess` 와 같은 기준)만** 이 클라이언트로 로그인한다. 자체 권한 화면이 없는 기성 도구를 «저 서비스를 쓸 수 있는 사람만» 쓰게 하는 장치다(예: Paperclip 용 클라이언트에 `paran-marketing`). 검사는 `AuthService.assertClientAccess` 한 곳 — authorize(코드를 내주지 않고 web `/denied?client_id=` 안내 화면으로), 토큰 교환·갱신(403). 비어 있으면(기존 클라이언트 전부) 누구나 통과한다. 관리 콘솔 `/manage` SSO 섹션의 «로그인 통과 요건»에서 고른다. 처음엔 `requiredAdminOf`(관리자만, 마이그레이션 1796)였다가 접근 허용 기능이 생기며 새 컬럼으로 바꿨다(1798). 옛 컬럼은 무중단 배포 때문에 DB 에 남겨 두었고(전부 NULL, 코드에서 안 씀) 다음 마이그레이션에서 지운다
 - Cloudflare 에 넣는 값: Auth URL `{iss}/auth/authorize`, Token URL `{iss}/auth/token`, Certificate URL `{iss}/auth/jwks`, PKCE 끔, scope 기본값(`openid email profile`). 클라이언트의 `redirectUris` 는 `https://<팀 이름>.cloudflareaccess.com/cdn-cgi/access/callback`
 - 검증: `node scripts/verify-oidc.mjs`(authorize → token → JWKS 로 id_token 서명 검증, 변조·남의 열쇠 거절, 통과 요건, HS256 폴백. DB·네트워크 없음)
 
@@ -83,7 +83,7 @@ Cloudflare Access 의 Generic OIDC IdP 로 이 SSO 를 붙일 수 있게 표준�
   - 🔴 **플랫폼은 막지 않는다.** `oauth_clients.requireApproval`(승인제)은 관리 콘솔 카드에 접근 허용 목록
     (`sso-client-admins.tsx` 의 `kind="access"`)을 보여줄지만 정하는 표시다. `/auth/authorize`·`/auth/token` 은
     그대로 통과시킨다 — 미허용 회원도 로그인은 되어야 서비스가 회원 목록에 띄우고 관리자가 허용할 수 있다.
-    차단은 서비스가 `hasServiceAccess` 를 보고 한다. (플랫폼이 로그인 자체를 막는 `requiredAdminOf` 와 다른 장치다)
+    차단은 서비스가 `hasServiceAccess` 를 보고 한다. (플랫폼이 로그인 자체를 막는 `requiredAccessOf` 와 다른 장치다)
   - 🔴 **기본 닫힘.** `hasServiceAccess` 계산은 `requireApproval` 을 보지 않는다 — 꺼져 있어도 목록에 없으면 false 다.
     누구나 쓰는 서비스는 이 값을 무시하면 된다.
   - 접근 허용만 받은 계정은 운영 계정이 아니라 본인 탈퇴를 막지 않고, 탈퇴 때 허용 행을 지운다.
