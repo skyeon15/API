@@ -113,7 +113,14 @@ export class ProfileController {
     @Body() dto: Partial<Pick<User, 'name' | 'company'>>,
   ) {
     const userId = this.getUserId(req);
-    await this.userRepo.update(userId, dto);
+    // 🔴 본문을 그대로 저장하지 않는다. 타입의 Pick 은 실행 중에는 아무것도 막지 않아,
+    //    `{ "roles": ["ADMIN"] }` 을 보낸 일반 회원이 관리자가 됐다(2026-12-23).
+    const patch: Partial<Pick<User, 'name' | 'company'>> = {};
+    if (typeof dto?.name === 'string') patch.name = dto.name;
+    if (typeof dto?.company === 'string') patch.company = dto.company;
+    if (Object.keys(patch).length > 0) {
+      await this.userRepo.update(userId, patch);
+    }
     return this.userRepo.findOneBy({ id: userId });
   }
 
@@ -158,7 +165,12 @@ export class ProfileController {
     const apiKey = await this.apiKeyRepo.findOneBy({ id, userId });
     if (!apiKey) throw new NotFoundException('API 키를 찾을 수 없습니다.');
 
-    Object.assign(apiKey, dto);
+    // 🔴 허용한 칸만 옮긴다. `userId` 까지 받으면 키 소유자를 관리자로 바꿔 그 사람 자격을 얻는다.
+    if (typeof dto?.name === 'string') apiKey.name = dto.name;
+    if (typeof dto?.isActive === 'boolean') apiKey.isActive = dto.isActive;
+    if (Array.isArray(dto?.allowedServices)) {
+      apiKey.allowedServices = dto.allowedServices;
+    }
     return this.apiKeyRepo.save(apiKey);
   }
 
