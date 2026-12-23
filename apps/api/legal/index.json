@@ -17,7 +17,7 @@
       "url": "https://bbforest.net",
       "marketing": { "label": "혜택·이벤트 정보 수신 동의 (문자·알림톡·이메일)" },
       "documents": [
-        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
+        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice", "mergedInto": { "service": "platform", "document": "privacy", "since": "2027-01-22" } }
       ]
     },
     {
@@ -28,7 +28,7 @@
       "consentAt": "service",
       "documents": [
         { "id": "terms", "title": "이용약관", "kind": "agree" },
-        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
+        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice", "mergedInto": { "service": "platform", "document": "privacy", "since": "2027-01-22" } }
       ]
     },
     {
@@ -38,7 +38,7 @@
       "url": "https://050.riri.li",
       "marketing": { "label": "혜택·이벤트 정보 수신 동의 (문자·알림톡)" },
       "documents": [
-        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
+        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice", "mergedInto": { "service": "platform", "document": "privacy", "since": "2027-01-22" } }
       ]
     },
     {
@@ -47,7 +47,7 @@
       "operator": "파란대나무숲(주)",
       "consentAt": "service",
       "documents": [
-        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice" }
+        { "id": "privacy", "title": "개인정보처리방침", "kind": "notice", "mergedInto": { "service": "platform", "document": "privacy", "since": "2027-01-22" } }
       ]
     }
   ]
