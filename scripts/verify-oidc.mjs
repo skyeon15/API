@@ -47,7 +47,8 @@ try {
   const { User } = await compiled('users/entities/user.entity.js');
 
   // ── Fixtures ───────────────────────────────────────────────────────────
-  const matches = (row, where) => Object.entries(where).every(([key, value]) => row[key] === value);
+  // Like TypeORM: a condition whose value is undefined or null is dropped, not matched.
+  const matches = (row, where) => Object.entries(where).every(([key, value]) => value == null || row[key] === value);
   const users = [
     { id: 'marketing-admin', name: '관리자', email: 'admin@example.test', status: 'ACTIVE' },
     { id: 'outsider', name: '외부인', email: 'outsider@example.test', status: 'ACTIVE' },
@@ -73,7 +74,7 @@ try {
   const refreshRepo = {
     create: (data) => data,
     save: async (data) => { refreshTokens.push(data); return data; },
-    findOne: async ({ where }) => refreshTokens.find(t => t.token === where.token) ?? null,
+    findOne: async ({ where }) => refreshTokens.find(t => where.token == null || t.token === where.token) ?? null,
     remove: async (row) => { refreshTokens.splice(refreshTokens.indexOf(row), 1); },
   };
   const jwt = new JwtService({ secret: SECRET });
@@ -214,6 +215,29 @@ try {
   ]) {
     await send(http.post('/auth/token').type('form').send({ grant_type: 'authorization_code', code: 'x', redirect_uri: CALLBACK })).expect(401);
   }
+
+  // Missing credentials must never widen the lookup to "any client" or "any live refresh token".
+  refreshTokens.push({ token: 'victim-session', userId: 'outsider', clientId: null });
+  const held = refreshTokens.length;
+  for (const body of [
+    { client_id: null },
+    {},
+    { client_id: 'paran-marketing' },
+    { client_id: 'paran-marketing', client_secret: null },
+    { client_id: 'paran-marketing', client_secret: '' },
+    { client_id: 'paran-marketing', client_secret: 'marketing-secret' },
+    { client_id: 'paran-marketing', client_secret: 'marketing-secret', refresh_token: null },
+    { client_id: 'paran-marketing', client_secret: 'marketing-secret', refresh_token: {} },
+  ]) {
+    await http.post('/auth/token').send({ grant_type: 'refresh_token', ...body }).expect(401);
+  }
+  assert.equal(refreshTokens.length, held, 'a rejected refresh must not consume or issue tokens');
+  // A real code without the client secret does not redeem either.
+  response = await authorize(http, { client: 'paran-marketing', redirectUri: clients[0].redirectUris[0], user: 'outsider', state: 's' }).expect(302);
+  await http.post('/auth/token').send({
+    grant_type: 'authorization_code', code: new URL(response.headers.location).searchParams.get('code'),
+    client_id: 'paran-marketing', redirect_uri: clients[0].redirectUris[0],
+  }).expect(401);
 
   // ── Access requirement: only members allowed on the named service pass (admins or access list) ──
   kv.clear();

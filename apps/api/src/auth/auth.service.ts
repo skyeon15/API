@@ -24,6 +24,7 @@ import { OauthClient } from './entities/oauth-client.entity.js';
 import { OauthGrant, GrantStatus } from './entities/oauth-grant.entity.js';
 import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
 import { OauthClientAccess } from './entities/oauth-client-access.entity.js';
+import { verifyClientCredentials } from './service-client-auth.js';
 import { IdTokenKeyService, oidcIssuer } from './id-token-key.service.js';
 import { parsePhone } from '../common/utils/phone.util.js';
 import {
@@ -119,12 +120,16 @@ export class AuthService {
     clientSecret: string,
     redirectUri: string,
   ) {
-    const client = await this.oauthClientRepo.findOneBy({
+    const client = await verifyClientCredentials(
+      this.oauthClientRepo,
       clientId,
       clientSecret,
-    });
+    );
     if (!client)
       throw new UnauthorizedException('클라이언트 인증에 실패했습니다.');
+
+    if (typeof code !== 'string' || !code)
+      throw new BadRequestException('만료되었거나 유효하지 않은 코드입니다.');
 
     const codeDataStr = await this.redis.get(`auth_code:${code}`);
     if (!codeDataStr)
@@ -835,6 +840,7 @@ export class AuthService {
   }
 
   async refresh(token: string) {
+    this.assertRefreshTokenValue(token);
     const record = await this.refreshTokenRepo.findOne({
       where: { token, expiresAt: MoreThan(new Date()) },
     });
@@ -904,13 +910,15 @@ export class AuthService {
     clientId: string,
     clientSecret: string,
   ): Promise<{ accessToken: string; refreshToken: string }> {
-    const client = await this.oauthClientRepo.findOneBy({
+    const client = await verifyClientCredentials(
+      this.oauthClientRepo,
       clientId,
       clientSecret,
-    });
+    );
     if (!client)
       throw new UnauthorizedException('클라이언트 인증에 실패했습니다.');
 
+    this.assertRefreshTokenValue(refreshToken);
     const record = await this.refreshTokenRepo.findOne({
       where: { token: refreshToken, expiresAt: MoreThan(new Date()) },
     });
@@ -946,7 +954,19 @@ export class AuthService {
     };
   }
 
+  /**
+   * 🔴 빈 값으로 토큰을 찾지 않는다. TypeORM 은 값이 undefined·null 인 조건을 버리므로
+   *    `where: { token: undefined }` 는 «아무 회원의 살아 있는 토큰 하나»가 된다 —
+   *    자격 없이 남의 계정 토큰을 받아 갈 수 있던 구멍이다(2026-12-23).
+   */
+  private assertRefreshTokenValue(token: unknown): asserts token is string {
+    if (typeof token !== 'string' || !token) {
+      throw new UnauthorizedException('유효하지 않은 리프레시 토큰입니다.');
+    }
+  }
+
   async revokeRefreshToken(token: string) {
+    this.assertRefreshTokenValue(token);
     await this.refreshTokenRepo.delete({ token });
   }
 
