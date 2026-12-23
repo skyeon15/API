@@ -91,6 +91,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
             'req.body.code',
             'req.body.challengeId',
             'req.body.token',
+            'req.body.turnstileToken',
             'req.body.secret',
             'req.body.api_key',
             'req.body.apiKey',

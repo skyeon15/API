@@ -36,7 +36,9 @@ try {
     if (attempt >= 90 || server.exitCode !== null) throw new Error('Next failed to start: ' + logs.slice(-4000));
     await new Promise(resolve => setTimeout(resolve, 500));
   }
-  browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+  browser = await chromium.launch({
+    headless: true, args: ['--no-sandbox'], executablePath: process.env.EMAIL_TEST_CHROME || undefined,
+  });
   const account = {
     id: 'test-user', name: '테스트', nickname: '테스트', gender: 'U',
     birthDate: '1990-01-01', phone: '01012345678', email: 'member@example.test',
@@ -52,10 +54,10 @@ try {
       let status = 200, body = {};
       if (endpoint === '/auth/me') { status = state.loggedIn ? 200 : 401; body = state.loggedIn ? state.user : {}; }
       else if (endpoint === '/auth/refresh') status = 401;
-      else if (endpoint === '/auth/email/status') body = { enabled: state.enabled };
+      else if (endpoint === '/auth/email/status') body = { enabled: state.enabled, turnstileSiteKey: state.siteKey ?? null };
       else if (endpoint.endsWith('/request') && endpoint.startsWith('/auth/email/')) {
         state.requests.push({ endpoint, body: req.postDataJSON() });
-        body = { challengeId: 'a'.repeat(64), expiresIn: 300, retryAfter: 60 };
+        body = { challengeId: 'a'.repeat(64), expiresIn: 300, retryAfter: state.retryAfter ?? 60 };
       } else if (endpoint.endsWith('/verify') && endpoint.startsWith('/auth/email/')) {
         const data = req.postDataJSON();
         if (data.code !== '123456') { status = 400; body = { message: '인증코드가 올바르지 않습니다.' }; }
@@ -69,6 +71,22 @@ try {
       } else if (endpoint.startsWith('/auth/client/')) body = { clientId: 'demo', clientName: '연동 서비스' };
       else body = [];
       await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    });
+    // Cloudflare 스크립트 대역. 자리마다 다른 토큰을 주고, 시험 코드가 늦추거나 실패시킬 수 있다
+    await ctx.route('https://challenges.cloudflare.com/**', async route => {
+      if (state.blockTurnstile) { await route.abort(); return; }
+      const onload = new URL(route.request().url()).searchParams.get('onload');
+      await route.fulfill({ contentType: 'application/javascript', body: `
+        (() => {
+          let issued = 0; const widgets = {};
+          const issue = id => setTimeout(() => widgets[id]?.callback('human-' + (++issued)), 300);
+          window.turnstile = {
+            render(el, options) { const id = 'w' + Object.keys(widgets).length; widgets[id] = options; window.turnstileOptions = options; issue(id); return id; },
+            reset(id) { issue(id ?? 'w0'); }, remove(id) { delete widgets[id]; },
+            execute() {}, getResponse() {}, isExpired() { return false; }, ready(fn) { fn(); },
+          };
+          window[${JSON.stringify(onload)}]?.();
+        })();` });
     });
     return { ctx, state, page: await ctx.newPage() };
   }
@@ -122,6 +140,28 @@ try {
   for (const [name, value] of params) assert.equal(destination.searchParams.get(name), value);
   await signup.ctx.close();
   console.log('Browser: new signup preserves all SSO parameters during profile completion.');
+
+  const human = await context({ siteKey: 'site-key', retryAfter: 1 });
+  await human.page.goto(origin + '/login');
+  await human.page.getByLabel('이메일', { exact: true }).fill('human@example.test');
+  assert.equal(await human.page.getByRole('button', { name: '보안 확인 중…' }).isDisabled(), true);
+  await human.page.getByRole('button', { name: '인증코드 받기', exact: true }).click();
+  await human.page.getByLabel('6자리 인증코드').waitFor();
+  assert.equal(await human.page.evaluate(() => window.turnstileOptions.action), 'email-login');
+  assert.equal(await human.page.evaluate(() => window.turnstileOptions.sitekey), 'site-key');
+  await human.page.getByRole('button', { name: '코드 재전송', exact: true }).click();
+  await human.page.waitForFunction(() => document.body.innerText.includes('초 후 재전송'));
+  assert.deepEqual(human.state.requests.map(r => r.body.turnstileToken), ['human-1', 'human-2'],
+    'Each request must carry its own single-use token');
+  await human.ctx.close();
+
+  const blocked = await context({ siteKey: 'site-key', blockTurnstile: true });
+  await blocked.page.goto(origin + '/login');
+  await blocked.page.getByText('보안 확인을 불러오지 못했습니다.', { exact: false }).waitFor();
+  assert.equal(await blocked.page.getByRole('button', { name: '인증코드 받기', exact: true }).isDisabled(), true);
+  assert.equal(await blocked.page.getByRole('button', { name: 'Google로 시작하기' }).isEnabled(), true);
+  await blocked.ctx.close();
+  console.log('Browser: human check gates the send button, renews its token for resend, and explains a blocked script.');
 
   const disabled = await context({ enabled: false });
   await disabled.page.goto(origin + '/login');

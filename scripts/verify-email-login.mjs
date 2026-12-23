@@ -32,6 +32,9 @@ process.env.API_EMAIL_OTP_SECRET = 'local-email-code-signing-key-at-least-32-cha
 process.env.API_RESEND_API_KEY = 're_local_test_key';
 process.env.API_RESEND_FROM = 'Test <no-reply@example.test>';
 process.env.API_NODE_ENV = 'production';
+// 앞부분은 사람 확인이 꺼진 상태로 돌리고, 전용 구간에서 켠다
+delete process.env.API_TURNSTILE_SITE_KEY;
+delete process.env.API_TURNSTILE_SECRET_KEY;
 
 function startContainer(kind, image, port, extra = []) {
   const name = 'pds-email-test-' + kind + '-' + process.pid;
@@ -57,9 +60,10 @@ try {
   const { EmailAuthService } = await compiled('auth/email-auth.service.js');
   const { ResendMailProvider } = await compiled('mail/providers/resend.provider.js');
   const { EmailAuthController } = await compiled('auth/email-auth.controller.js');
+  const { clientIpMiddleware, rateLimitIp } = await compiled('common/utils/client-ip.util.js');
   const { AddEmailLogin1792800000000 } = await compiled('migrations/1792800000000-AddEmailLogin.js');
 
-  const pgPort = startContainer('pg', 'postgres:17-alpine', 5432, ['-e', 'POSTGRES_PASSWORD=isolated-email-test']);
+  const pgPort = startContainer('pg', 'postgres:17-alpine', 5432, ['--tmpfs', '/var/lib/postgresql/data', '-e', 'POSTGRES_PASSWORD=isolated-email-test']);
   const redisPort = startContainer('redis', 'redis:7-alpine', 6379);
   // A reset during container startup surfaces as an uncaught socket error, so wait
   // until both servers answer over TCP before the first client connects.
@@ -112,13 +116,22 @@ try {
   }).compile();
   app = module.createNestApplication({ logger: false });
   app.set('trust proxy', true);
+  app.use(clientIpMiddleware); // main.ts 와 같은 순서
   app.use(cookieParser());
   await app.init();
   const http = request(app.getHttpServer());
 
   const emails = [];
   let delivery = 'ok';
+  const humanChecks = [];
+  let humanAnswer = () => { throw new Error('Turnstile must not be called while disabled'); };
   globalThis.fetch = async (url, init) => {
+    if (url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
+      const sent = JSON.parse(init.body);
+      assert.equal(sent.secret, 'turnstile-secret');
+      humanChecks.push(sent.response);
+      return new Response(JSON.stringify(await humanAnswer(sent.response)));
+    }
     assert.equal(url, 'https://api.resend.com/emails', 'No unexpected external requests');
     assert.equal(init.headers.Authorization, 'Bearer re_local_test_key');
     assert.match(init.headers['Idempotency-Key'], /^email-login\/[a-f0-9]{64}$/);
@@ -285,6 +298,26 @@ try {
   for (let i = 0; i < 30; i++) await send(quota, 'ip-' + i + '@example.test');
   await send(quota, 'ip-over@example.test', 'login', 429);
 
+  // 접속자가 X-Forwarded-For 를 바꿔 적어도 Cloudflare 가 알려 준 주소로 센다
+  await resetRates();
+  const forger = client();
+  const forged = (n, cf, expected) => call(forger, 'post', '/auth/email/request',
+    { email: `forged-${n}@example.test` }, expected,
+    { 'X-Forwarded-For': `203.0.113.${n}, 198.51.100.7`, 'CF-Connecting-IP': cf });
+  for (let i = 0; i < 30; i++) await forged(i, '198.51.100.7', 201);
+  await forged(31, '198.51.100.7', 429);
+  await forged(32, '198.51.100.8', 201); // 다른 접속자는 영향이 없다
+  // IPv6 은 같은 /64 안에서 주소를 바꿔도 한 접속자다
+  await resetRates();
+  for (let i = 0; i < 30; i++) await forged(i, `2001:db8:1:2::${i + 1}`, 201);
+  await forged(31, '2001:db8:1:2:ffff:ffff:ffff:ffff', 429);
+  await forged(32, '2001:db8:1:3::1', 201);
+  assert.equal(rateLimitIp('::ffff:198.51.100.7'), '198.51.100.7');
+  assert.equal(rateLimitIp('2001:DB8::1'), rateLimitIp('2001:db8:0:0:9::'));
+  assert.equal(rateLimitIp('::1'), '0:0:0:0::/64');
+  assert.equal(rateLimitIp(undefined), '');
+  console.log('Client IP: forged X-Forwarded-For and IPv6 rotation cannot bypass the per-IP quota.');
+
   await resetRates();
   process.env.API_EMAIL_OTP_HOURLY_LIMIT = '2';
   await send(quota, 'global-1@example.test');
@@ -319,6 +352,49 @@ try {
     error => error.getStatus() === 503);
   offlineRedis.disconnect();
   console.log('Abuse/failure handling: origin checks, SSO rejection, blocked users, email/IP/global quotas, verification quota, delivery failures, and Redis fail-closed passed.');
+
+  await resetRates();
+  const humanOk = { success: true, hostname: 'platform.example', 'error-codes': [] };
+  assert.equal((await http.get('/auth/email/status')).body.turnstileSiteKey, null);
+  process.env.API_TURNSTILE_SITE_KEY = 'turnstile-site';
+  assert.equal((await http.get('/auth/email/status')).body.turnstileSiteKey, null); // 하나만 있으면 꺼짐
+  process.env.API_TURNSTILE_SECRET_KEY = 'turnstile-secret';
+  assert.equal((await http.get('/auth/email/status')).body.turnstileSiteKey, 'turnstile-site');
+  const human = async (token, expected, path = '', browser = client()) => {
+    const before = emails.length;
+    const response = await call(browser, 'post', `/auth/email/${path}request`,
+      { email: 'human@example.test', turnstileToken: token }, expected);
+    assert.equal(emails.length, before + (expected === 201 ? 1 : 0));
+    return response;
+  };
+  for (const bad of [undefined, '', ['array'], { $ne: 1 }, 'x'.repeat(2049)]) await human(bad, 400);
+  assert.equal(humanChecks.length, 0, 'Missing or malformed tokens never reach Cloudflare');
+  for (const [answer, expected] of [
+    [{ success: false, 'error-codes': ['invalid-input-response'] }, 400],
+    [{ success: false, 'error-codes': ['timeout-or-duplicate'] }, 400],
+    [{ ...humanOk, action: 'email-login', hostname: 'attacker.example' }, 400],
+    [{ ...humanOk, action: 'email-link' }, 400],
+    [humanOk, 400],
+    [{ success: false, 'error-codes': ['invalid-input-secret'] }, 503],
+    [{ success: false, 'error-codes': ['internal-error'] }, 503],
+    [null, 503],
+  ]) {
+    humanAnswer = () => answer;
+    await human('token', expected);
+  }
+  humanAnswer = () => { throw new Error('network down'); };
+  await human('token', 503);
+  assert.equal((await redis.keys('*')).length, 0, 'Rejected requests must not consume send quotas');
+  humanAnswer = () => ({ ...humanOk, action: 'email-login' });
+  await human('token', 201);
+  await resetRates();
+  await human('token', 400, 'link/', client(aliceId)); // 로그인용 확인으로 연결 메일을 못 보낸다
+  await human('token', 401, 'link/');
+  humanAnswer = () => ({ ...humanOk, action: 'email-link' });
+  await human('token', 201, 'link/', client(aliceId));
+  delete process.env.API_TURNSTILE_SITE_KEY;
+  delete process.env.API_TURNSTILE_SECRET_KEY;
+  console.log('Turnstile: missing, forged, cross-site, cross-purpose tokens and outages send no mail and use no quota.');
 
   await resetRates();
   process.env.API_REVIEW_LOGIN_EMAIL = ' Review@Example.test ';

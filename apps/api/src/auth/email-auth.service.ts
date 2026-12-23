@@ -15,6 +15,7 @@ import { z } from 'zod';
 import { User, UserStatus } from '../users/entities/user.entity.js';
 import { UserSocialAccount } from './entities/user-social-account.entity.js';
 import { RefreshToken } from './entities/refresh-token.entity.js';
+import { rateLimitIp } from '../common/utils/client-ip.util.js';
 import { MAIL_PROVIDER, type MailProvider } from '../mail/providers/mail-provider.js';
 import {
   CANCEL_EMAIL_CODE,
@@ -108,7 +109,7 @@ export class EmailAuthService {
     const hourlyLimit = Number.isSafeInteger(configuredLimit) && configuredLimit > 0
       ? configuredLimit : 300;
     const result = await this.evaluate(RESERVE_EMAIL_CODE, [
-      `email-auth:send-ip:${this.digest('ip', ip)}`,
+      `email-auth:send-ip:${this.digest('ip', rateLimitIp(ip))}`,
       `email-auth:send-email:${this.digest('email', email)}`,
       `email-auth:cooldown:${this.digest('email', email)}`,
       'email-auth:send-global', activeKey, challengeKey,
@@ -156,7 +157,7 @@ export class EmailAuthService {
     const result = await this.evaluate(CONSUME_EMAIL_CODE, [
       `email-auth:challenge:${input.challengeId}`,
       this.activeKey(email, purpose, userId),
-      `email-auth:verify-ip:${this.digest('ip', ip)}`,
+      `email-auth:verify-ip:${this.digest('ip', rateLimitIp(ip))}`,
     ], [input.challengeId, this.digest('binding', binding),
       this.digest('code', input.challengeId, input.code), purpose, userId, email]) as number[];
     if (result[0] === -1) this.rateLimited(result[1]);

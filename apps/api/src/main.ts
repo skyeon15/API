@@ -12,6 +12,7 @@ config({ path: path.join(process.cwd(), '../../.env') });
 import { NestFactory } from '@nestjs/core';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import cookieParser from 'cookie-parser';
+import { clientIpMiddleware } from './common/utils/client-ip.util.js';
 import { mailBodyParser } from './mail/mail-body-parser.js';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module.js';
@@ -40,6 +41,8 @@ const OPTIONAL_ENV_VARS = [
   'API_KAKAO_CLIENT_ID',
   'API_NAVER_CLIENT_ID',
   'API_GOOGLE_CLIENT_ID',
+  'API_TURNSTILE_SITE_KEY',
+  'API_TURNSTILE_SECRET_KEY',
 ];
 
 function checkEnvVars() {
@@ -80,6 +83,7 @@ async function bootstrap() {
   // Pino 로거 사용
   app.useLogger(app.get(Logger));
 
+  app.use(clientIpMiddleware);
   app.use(cookieParser());
 
   app.use('/mail/send', mailBodyParser);

@@ -9,6 +9,7 @@ import { EmailAuthService } from './email-auth.service.js';
 import { CONFIG } from '../common/constants.js';
 import { isSessionToken } from '../common/utils/session-token.util.js';
 import { COOKIE_OPTIONS, setSessionCookies } from './session-cookie.util.js';
+import { assertHuman, turnstileSiteKey } from './turnstile.util.js';
 
 const CHALLENGE_COOKIE = { ...COOKIE_OPTIONS, sameSite: 'strict' as const, maxAge: 5 * 60 * 1000 };
 
@@ -24,12 +25,13 @@ export class EmailAuthController {
   @Get('status')
   status(@Res({ passthrough: true }) res: any) {
     res.setHeader('Cache-Control', 'no-store');
-    return { enabled: this.emailAuth.isConfigured() };
+    return { enabled: this.emailAuth.isConfigured(), turnstileSiteKey: turnstileSiteKey() };
   }
 
   @Post('request')
   async request(@Body() body: any, @Req() req: any, @Res({ passthrough: true }) res: any) {
     this.assertBrowserRequest(req, res);
+    await assertHuman(body?.turnstileToken, 'email-login');
     const { binding, ...result } = await this.emailAuth.requestCode(body?.email, req.ip, 'login');
     res.cookie('email_login_challenge', binding, CHALLENGE_COOKIE);
     return result;
@@ -49,6 +51,7 @@ export class EmailAuthController {
   async requestLink(@Body() body: any, @Req() req: any, @Res({ passthrough: true }) res: any) {
     this.assertBrowserRequest(req, res);
     const userId = this.sessionUserId(req);
+    await assertHuman(body?.turnstileToken, 'email-link');
     const { binding, ...result } = await this.emailAuth.requestCode(body?.email, req.ip, 'link', userId);
     res.cookie('email_link_challenge', binding, CHALLENGE_COOKIE);
     return result;
