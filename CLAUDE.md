@@ -46,7 +46,7 @@
 - 문자 로그인(2026-12-24, `sms-auth.controller.ts`·`sms-auth.service.ts`): `GET /auth/sms/status`·`POST /auth/sms/request`·`/verify`. **선택** 수단이며, 그 번호가 적힌 계정이 하나도 없으면 새로 가입시킨다(`phoneVerified = true`, 이름 등은 `/register` 가 받는다). 코드 처리(5분·5회·1회용·HMAC·브라우저 묶음·Redis 장애 시 거부)는 이메일과 함께 `one-time-code.ts` 의 `OneTimeCodes` 를 쓴다
   - 회원은 코드가 맞은 뒤에만 찾는다(`AuthService.createPhoneSession` → `lockPhoneOwners`·`resolvePhoneMember`, 서비스 서버용과 공용). `users.phone` 에 유니크 제약이 없어 번호 단위 advisory lock 으로 문자 가입끼리의 중복을 막는다. 대상은 `isPhoneTrusted` — `phoneVerified = true` 이거나, 햅삐 이관이 **만든** 회원(`metadata.memberImports` 의 `source: hapbbi`·`action: create`)이면서 이관 뒤 번호를 바꾸지 않은 회원. 번호를 바꾸면 `updateProfile` 이 `metadata.phoneChangedAt` 을 남긴다(이관 표식은 되돌리기 기준이라 지우지 않는다). 🔴 본인이 적은 미확인 번호를 대상에 넣지 않는다 — 번호를 잘못 적은 계정에 그 번호 주인이 들어간다
   - 활성 대상이 1명이면 로그인하고 `phoneVerified` 를 올린다. 2명 이상 409, 0명이면 가입, 미확인 번호의 계정만 있으면 404(가입도 안 시킨다), 정지·탈퇴 401, ADMIN 403(유심 탈취 대비). 발송 응답은 회원 상태와 무관하게 같다
-  - 세션은 이메일과 같은 1시간이다. 갱신은 `loginEmail` 이나 확인된 번호가 있어야 되므로 번호를 바꾸면 끊긴다. 소셜도 `loginEmail` 도 없는 회원(문자가 유일한 수단)은 **새 번호를 문자로 확인해야 번호가 바뀐다** — `PATCH /auth/me` 가 409 `PHONE_VERIFICATION_REQUIRED`(해외 번호는 400)로 전체 저장을 거절하고, 웹(`/register`·내 정보)이 `PhoneChangeDialog` 로 `POST /auth/sms/link/request`·`/link/verify`(`changeVerifiedPhone`)를 거친 뒤 다시 저장한다. 다른 수단이 있는 회원은 종전대로 바로 바뀌고 확인만 풀린다. «마지막 로그인 수단» 판정에는 문자를 세지 않는다
+  - 세션은 이메일과 같은 1시간이다. 갱신은 `loginEmail` 이나 확인된 번호가 있어야 된다. **이미 적힌 번호는 누구든 새 번호를 문자로 확인해야 바뀐다** — `PATCH /auth/me` 가 409 `PHONE_VERIFICATION_REQUIRED`(해외 번호는 400)로 전체 저장을 거절하고, 웹(`/register`·내 정보)이 `PhoneChangeDialog` 로 `POST /auth/sms/link/request`·`/link/verify`(`changeVerifiedPhone`)를 거친 뒤 다시 저장한다. 비어 있던 번호를 처음 적는 것만 확인 없이 받는다(미확인으로 저장). «마지막 로그인 수단» 판정에는 문자를 세지 않는다
   - 한도: 번호당 60초 간격·시간 5건·하루 10건, 접속자당 시간 20건, 전체 시간 `API_SMS_OTP_HOURLY_LIMIT`(기본 100). 사람 확인 용도는 `sms-login`
   - 발송은 `AligoProvider.sendSms`. `API_ALIGO_API_KEY`·`API_ALIGO_USER_ID` 가 없으면 꺼지고 로그인 화면의 버튼도 숨는다. 🔴 번호는 본문의 `loginPhone` 으로만 받고(요청 로그가 이 이름을 가린다) 외부 호출 로그는 `sensitiveBody` 로 본문을 뺀다
   - 검증: `node scripts/verify-sms-login.mjs`(격리 Docker·AppModule 전체·알리고 대역, 로그 검사·서비스 서버용 포함), 화면은 `verify-email-login-ui.mjs`
@@ -124,7 +124,7 @@ Cloudflare Access 의 Generic OIDC IdP 로 이 SSO 를 붙일 수 있게 표준�
 
 ### 전화번호 — 기본은 연락처, 확인된 번호만 문자 로그인에 쓴다
 
-전화번호는 이름·이메일과 같은 편집 가능한 프로필 필드다. 예전의 문자 인증 로그인(`/auth/request-code`,
+전화번호는 프로필의 연락처 필드다. 예전의 문자 인증 로그인(`/auth/request-code`,
 `/auth/verify-code`)과 프로필 번호 인증(`/auth/request-phone-code`, `/auth/verify-phone`)은 제거했고, 2026-12-24 에
 선택 수단으로만 문자 로그인을 되살렸다(위 «문자 로그인»). 필수로 만들지 않는다. 인증 문자를 국내(알리고)로만 보낼 수 있어
 해외 사용자가 가입을 못 끝내던 문제가 이 강등으로 함께 풀린다.
@@ -132,9 +132,10 @@ Cloudflare Access 의 Generic OIDC IdP 로 이 SSO 를 붙일 수 있게 표준�
 - **저장 형식**: 국내는 `01012345678`(알리고·PayApp이 국내 표기만 받는다), 해외는 E.164 `+14155550123`.
   즉 `+`로 시작하면 해외 번호다. 정규화·유효성은 `common/utils/phone.util.ts`의 `parsePhone` 한 곳에서만
   한다(libphonenumber-js). 웹은 `apps/web/lib/phone.ts`에서 같은 규칙으로 (국가, 국내표기) ↔ E.164를 오간다
-- **수정**: `PATCH /auth/me`로 본인이 자유롭게 바꾼다. 형식 정규화 + 다른 계정 중복 확인만 하고,
-  직접 입력한 번호는 `users.phoneVerified = false`로 내린다
-- **`phoneVerified`**: 번호의 주인이 확인됐는지. **카카오·네이버가 넘겨준 번호와 문자 로그인으로 확인한 번호만 true**이고 직접 입력은 false다.
+- **수정**: 이미 적힌 번호를 바꾸려면 새 번호를 문자로 확인한다(위 «문자 로그인»의 `/auth/sms/link/*`). 문자를 국내로만
+  보낼 수 있어 해외 번호로는 본인이 바꾸지 못한다(고객센터 안내). 비어 있던 번호를 처음 적는 것은 `PATCH /auth/me`가
+  형식·중복만 보고 받으며 `users.phoneVerified = false`로 저장한다 — 막으면 해외 회원이 가입을 끝내지 못한다
+- **`phoneVerified`**: 번호의 주인이 확인됐는지. **카카오·네이버가 넘겨준 번호와 문자로 확인한 번호만 true**이고 직접 입력은 false다.
   구글은 번호를 주지 않는다. 알림톡 발송·결제 귀속처럼 «주인이 확인된 번호»가 필요한 곳은 `phone` 유무가 아니라
   **이 컬럼**을 봐야 한다 — 미확인 번호로 알림톡을 쏘면 남의 번호로 가고 채널 제재로 이어진다
 - `verification_codes` 테이블과 엔티티는 이전 전화 인증용으로 남아 있다. 이메일·문자 코드는 이 테이블을 재사용하지 않고 Redis에 HMAC/시도 횟수/TTL로 저장한다.
