@@ -315,9 +315,9 @@ try {
   assert.equal((await signIn('01044440003')).userId, survivor);
 
   const admin = await member({ phone: '01055550001', metadata: imported(), roles: '{USER,ADMIN}' });
-  assert.match((await signIn('01055550001', 403)).response.body.message, /관리자/);
-  assert.equal((await row(admin)).phoneVerified, false);
-  passed('회원: 0명이면 가입, 미확인 번호 제외, 중복 번호 거절, 정지·탈퇴 401, 관리자 403');
+  assert.equal((await signIn('01055550001')).userId, admin, '관리자도 문자로 들어온다');
+  assert.equal((await row(admin)).phoneVerified, true);
+  passed('회원: 0명이면 가입, 미확인 번호 제외, 중복 번호 거절, 정지·탈퇴 401, 관리자 허용');
 
   // 발송 응답은 회원 상태와 무관하게 같다
   const shapes = new Set();
@@ -526,7 +526,7 @@ try {
     assert.equal((await login('01033330001', 409)).code, undefined);
     await login('01044440001', 401);
     await login('01044440002', 401);
-    await login('01055550001', 403);
+    await login('01055550001');
     const typed = await member({ phone: '01012120002', loginEmail: 'typed@example.test' });
     await seedSource.query(`INSERT INTO user_social_accounts ("userId", provider, "providerUserId") VALUES ($1, 'naver', 'n-typed')`, [typed]);
     const exists = await login('01012120002', 409);

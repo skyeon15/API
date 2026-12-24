@@ -14,7 +14,7 @@ import { randomBytes } from 'crypto';
 import { Redis } from 'ioredis';
 import axios from 'axios';
 import * as qs from 'querystring';
-import { User, UserRole, UserStatus } from '../users/entities/user.entity.js';
+import { User, UserStatus } from '../users/entities/user.entity.js';
 import { RefreshToken } from './entities/refresh-token.entity.js';
 import {
   UserSocialAccount,
@@ -1021,10 +1021,6 @@ export class AuthService {
       return null;
     }
     const [user] = active;
-    // 번호를 가로채는 것(유심 복제 등)만으로 플랫폼 관리 권한을 얻지 못하게 한다.
-    if (user.roles?.includes(UserRole.ADMIN)) {
-      throw new ForbiddenException('관리자 계정은 문자로 로그인할 수 없습니다. 다른 로그인 수단을 이용해주세요.');
-    }
     if (!user.phoneVerified) {
       await manager.update(User, user.id, { phoneVerified: true });
       user.phoneVerified = true;
