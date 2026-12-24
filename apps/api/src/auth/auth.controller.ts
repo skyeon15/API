@@ -43,6 +43,7 @@ import {
   type AccessTokenPayload,
 } from '../common/utils/session-token.util.js';
 import { resolveApiBaseUrl } from '../common/utils/request-url.util.js';
+import { resolvePostLogoutRedirect } from './post-logout-redirect.util.js';
 import { COOKIE_OPTIONS, setSessionCookies } from './session-cookie.util.js';
 import { consumeSocialState, issueSocialState } from './social-state.util.js';
 import { LegalConsentsService } from '../legal/legal-consents.service.js';
@@ -659,13 +660,41 @@ export class AuthController {
   @ApiExcludeEndpoint()
   @Post('logout')
   async logout(@Req() req: any, @Res({ passthrough: true }) res: any) {
+    await this.endSession(req, res);
+    return { message: '로그아웃되었습니다.' };
+  }
+
+  /**
+   * 브라우저 공동 로그아웃(OIDC RP-Initiated Logout 의 자리). 연동 서비스가 자기 세션을 끝낸 뒤
+   * 브라우저를 여기로 보내면 플랫폼 세션도 끝내고 서비스로 되돌려보낸다. 세션이 없어도 되돌려보낸다.
+   * 🔴 돌아갈 주소를 먼저 확인한다 — 등록되지 않은 곳이면 세션도 건드리지 않는다.
+   */
+  @ApiExcludeEndpoint()
+  @Get('logout')
+  async logoutAndReturn(
+    @Query('client_id') clientId: unknown,
+    @Query('post_logout_redirect_uri') redirectUri: unknown,
+    @Query('state') state: unknown,
+    @Req() req: any,
+    @Res() res: any,
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+    const client = typeof clientId === 'string' && clientId
+      ? await this.oauthClientRepo.findOneBy({ clientId })
+      : null;
+    const target = client && resolvePostLogoutRedirect(client.redirectUris, redirectUri, state);
+    if (!target) throw new BadRequestException('허용되지 않은 로그아웃 요청입니다.');
+    await this.endSession(req, res);
+    return res.redirect(target);
+  }
+
+  /** 이 브라우저의 플랫폼 세션을 끝낸다. */
+  private async endSession(req: any, res: any) {
     const token = req.cookies?.refresh_token;
     if (token) await this.authService.revokeRefreshToken(token);
 
     res.clearCookie('access_token', COOKIE_OPTIONS);
     res.clearCookie('refresh_token', COOKIE_OPTIONS);
     res.clearCookie(SOCIAL_LINK_COOKIE, COOKIE_OPTIONS);
-
-    return { message: '로그아웃되었습니다.' };
   }
 }

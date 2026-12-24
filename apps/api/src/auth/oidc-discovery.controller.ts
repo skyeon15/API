@@ -28,6 +28,7 @@ export class OidcDiscoveryController {
       token_endpoint: `${issuer}/auth/token`,
       userinfo_endpoint: `${issuer}/auth/userinfo`,
       jwks_uri: `${issuer}/auth/jwks`,
+      end_session_endpoint: `${issuer}/auth/logout`,
       response_types_supported: ['code'],
       grant_types_supported: ['authorization_code', 'refresh_token'],
       subject_types_supported: ['public'],

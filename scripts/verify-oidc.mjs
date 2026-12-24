@@ -75,6 +75,7 @@ try {
     create: (data) => data,
     save: async (data) => { refreshTokens.push(data); return data; },
     findOne: async ({ where }) => refreshTokens.find(t => where.token == null || t.token === where.token) ?? null,
+    delete: async (where) => { const i = refreshTokens.findIndex(t => t.token === where.token); if (i >= 0) refreshTokens.splice(i, 1); },
     remove: async (row) => { refreshTokens.splice(refreshTokens.indexOf(row), 1); },
   };
   const jwt = new JwtService({ secret: SECRET });
@@ -280,6 +281,47 @@ try {
   assert.equal(discovery.jwks_uri, 'https://platform.example/api/auth/jwks');
   assert.deepEqual(discovery.id_token_signing_alg_values_supported, ['RS256']);
 
+  // ── Browser single logout ──────────────────────────────────────────────
+  assert.equal(discovery.end_session_endpoint, 'https://platform.example/api/auth/logout');
+  clients.push({
+    clientId: 'multi', clientSecret: 'x', requiredAccessOf: null,
+    redirectUris: ['hapbbi://callback', 'not a url', 'https://plan.example/api/auth/callback', 'http://localhost:3000/cb'],
+  });
+  const logout = (query, cookie = `${session('outsider')}; refresh_token=live`) => {
+    const req = http.get('/auth/logout').query(query);
+    return cookie ? req.set('Cookie', cookie) : req;
+  };
+  refreshTokens.push({ token: 'live', userId: 'outsider', clientId: null });
+  const done = 'https://plan.example/bye';
+  for (const query of [
+    {}, { client_id: 'multi' }, { post_logout_redirect_uri: done },
+    { client_id: 'unknown', post_logout_redirect_uri: done },
+    { client_id: 'paperclip', post_logout_redirect_uri: done }, // registered, but for another client
+    ...['https://evil.example/', 'http://plan.example/bye', 'https://plan.example:8443/bye', 'https://plan.example.evil.example/',
+      'https://sub.plan.example/', 'https://user@plan.example/', 'https://user:pw@plan.example/', 'https://plan.example@evil.example/',
+      'https://evil.example\\@plan.example/', '//plan.example/bye', '/bye', '', 'javascript:alert(1)', 'hapbbi://callback', 'data:text/html,x', 'null',
+    ].map(uri => ({ client_id: 'multi', post_logout_redirect_uri: uri })),
+  ]) {
+    response = await logout(query).expect(400);
+    assert.equal(response.headers['set-cookie'], undefined, `session touched: ${JSON.stringify(query)}`);
+    assert.equal(response.headers['cache-control'], 'no-store');
+    assert.ok(refreshTokens.some(t => t.token === 'live'));
+  }
+  await http.get(`/auth/logout?client_id=multi&client_id=x&post_logout_redirect_uri=${done}`).expect(400);
+  await http.get(`/auth/logout?client_id=multi&post_logout_redirect_uri=${done}&post_logout_redirect_uri=${done}`).expect(400);
+  assert.ok(refreshTokens.some(t => t.token === 'live'));
+  response = await logout({ client_id: 'multi', post_logout_redirect_uri: `${done}?a=1`, state }).expect(302);
+  back = new URL(response.headers.location);
+  assert.equal(back.origin + back.pathname, done);
+  assert.deepEqual([back.searchParams.get('a'), back.searchParams.get('state')], ['1', state]);
+  assert.equal(response.headers['cache-control'], 'no-store');
+  for (const name of ['access_token', 'refresh_token']) {
+    assert.ok(response.headers['set-cookie'].some(c => c.startsWith(`${name}=;`) && /1970/.test(c)));
+  }
+  assert.ok(!refreshTokens.some(t => t.token === 'live'), 'the refresh token must be revoked');
+  response = await logout({ client_id: 'multi', post_logout_redirect_uri: 'http://localhost:3000/out' }, null).expect(302);
+  assert.equal(response.headers.location, 'http://localhost:3000/out');
+
   // ── Key formats: escaped newlines and base64-wrapped PEM give the same key ──
   const kid = jwks.keys[0].kid;
   for (const value of [pem.replace(/\n/g, '\\n'), Buffer.from(pem).toString('base64'), rsa.privateKey.export({ type: 'pkcs1', format: 'pem' })]) {
@@ -324,7 +366,7 @@ try {
     assert.equal(landing(good), good);
   }
 
-  console.log('OIDC: RS256 id_token verifies against JWKS, tamper/foreign key rejected, nonce/state/claims, Basic+form and JSON+body clients, snake_case+camelCase keys, id_token is not a session, access requirement at authorize/token/refresh, discovery, key formats, HS256 fallback passed.');
+  console.log('OIDC: RS256 id_token verifies against JWKS, tamper/foreign key rejected, nonce/state/claims, Basic+form and JSON+body clients, snake_case+camelCase keys, id_token is not a session, access requirement at authorize/token/refresh, discovery, browser logout redirect, key formats, HS256 fallback passed.');
 } finally {
   await app?.close();
   rmSync(output, { recursive: true, force: true });
