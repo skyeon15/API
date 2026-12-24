@@ -62,11 +62,14 @@ function RegisterForm() {
   const [overseasAddress, setOverseasAddress] = useState(false);
   const [overseasComplete, setOverseasComplete] = useState(false);
 
+  // 로그인 화면으로 되돌아가도 어느 서비스로 로그인 중이었는지(OIDC 파라미터)를 잃지 않는다
+  const loginPath = searchParams.toString() ? `/login?${searchParams.toString()}` : '/login';
+
   // 미로그인 시 로그인으로, 이미 필수정보가 있으면 원래 목적지로 보낸다.
   useEffect(() => {
     if (authLoading) return;
     if (!user) {
-      router.replace('/login');
+      router.replace(loginPath);
       return;
     }
     if (isProfileComplete(user)) {
@@ -110,7 +113,7 @@ function RegisterForm() {
     setLoading(true);
     try {
       await logout();
-      router.replace('/login');
+      router.replace(loginPath);
     } finally {
       setLoading(false);
     }
