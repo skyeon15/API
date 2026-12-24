@@ -34,6 +34,18 @@ if redis.call('GET', KEYS[2]) == ARGV[1] then redis.call('DEL', KEYS[2]) end
 return 1
 `;
 
+// 1회용 표(문자 가입표). KEYS = ticket; ARGV = value, ttl
+export const ISSUE_TICKET = `
+redis.call('SET', KEYS[1], ARGV[1], 'EX', ARGV[2])
+return 1
+`;
+
+export const CONSUME_TICKET = `
+local value = redis.call('GET', KEYS[1])
+if value then redis.call('DEL', KEYS[1]) end
+return value
+`;
+
 export const CONSUME_EMAIL_CODE = `
 local count = redis.call('INCR', KEYS[3])
 if count == 1 then redis.call('EXPIRE', KEYS[3], 600) end

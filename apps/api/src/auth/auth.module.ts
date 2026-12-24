@@ -11,6 +11,7 @@ import { AligoProvider } from '../alimtalk/aligo.provider.js';
 import { SsoAdminController } from './sso-admin.controller.js';
 import { SsoMembersController } from './sso-members.controller.js';
 import { SsoSocialLoginController } from './sso-social-login.controller.js';
+import { SsoPhoneLoginController } from './sso-phone-login.controller.js';
 import { SocialTokenService } from './social-token.service.js';
 import { IdTokenKeyService } from './id-token-key.service.js';
 import { OidcDiscoveryController } from './oidc-discovery.controller.js';
@@ -66,6 +67,7 @@ import { OauthClientAccess } from './entities/oauth-client-access.entity.js';
     ApiGrantsController,
     SsoMembersController,
     SsoSocialLoginController,
+    SsoPhoneLoginController,
     OidcDiscoveryController,
   ],
   exports: [AuthService, JwtModule, JwtAuthGuard],

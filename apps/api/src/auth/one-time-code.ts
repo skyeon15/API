@@ -5,6 +5,8 @@ import { rateLimitIp } from '../common/utils/client-ip.util.js';
 import {
   CANCEL_EMAIL_CODE,
   CONSUME_EMAIL_CODE,
+  CONSUME_TICKET,
+  ISSUE_TICKET,
   READY_EMAIL_CODE,
   RESERVE_EMAIL_CODE,
 } from './email-auth.scripts.js';
@@ -131,6 +133,23 @@ export class OneTimeCodes {
       this.digest('code', input.challengeId, input.code), purpose, userId, target]) as number[];
     if (result[0] === -1) this.rateLimited(result[1]);
     if (result[0] !== 1) throw new BadRequestException(INVALID_CODE);
+  }
+
+  /** `owner` 만 한 번 쓸 수 있는 표를 만든다. 표 자체는 저장하지 않고 HMAC 만 열쇠로 쓴다. */
+  async issueTicket(owner: string, value: string, ttl: number) {
+    const ticket = randomBytes(32).toString('hex');
+    await this.evaluate(ISSUE_TICKET, [this.ticketKey(owner, ticket)], [value, ttl]);
+    return ticket;
+  }
+
+  /** 표를 써 버리고 담아 둔 값을 돌려준다. 없거나 만료됐거나 남의 표면 null. */
+  async consumeTicket(owner: string, ticket: unknown): Promise<string | null> {
+    if (typeof ticket !== 'string' || !/^[a-f0-9]{64}$/.test(ticket)) return null;
+    return await this.evaluate(CONSUME_TICKET, [this.ticketKey(owner, ticket)], []) as string | null;
+  }
+
+  private ticketKey(owner: string, ticket: string) {
+    return this.key('ticket', this.digest('ticket', owner, ticket));
   }
 
   private rateLimited(retryAfter: number): never {

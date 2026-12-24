@@ -52,8 +52,8 @@ export class User extends BaseEntity {
   @Column({ nullable: true })
   phone: string; // 국내는 01012345678, 해외는 E.164(+14155550123)
 
-  // 번호의 주인이 확인됐는지. 전화번호는 로그인 수단이 아니라 연락처라 본인이 직접
-  // 입력하며(=false), 카카오·네이버가 본인확인을 끝내고 넘겨준 번호만 true 다.
+  // 번호의 주인이 확인됐는지. 본인이 직접 입력한 번호는 false 이고, 카카오·네이버가
+  // 본인확인을 끝내고 넘겨준 번호와 문자 코드로 확인한 번호만 true 다.
   // 알림톡 발송·결제처럼 «주인이 확인된 번호»가 필요한 곳은 phone 유무가 아니라 이 값을 봐야 한다.
   @Column({ default: false })
   phoneVerified: boolean;

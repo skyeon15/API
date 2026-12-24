@@ -53,7 +53,7 @@ export function SmsCodeForm({ onSuccess }: Pick<FormProps, 'onSuccess'>) {
     <div className="space-y-3">
       <CodeForm channel="sms" onSuccess={onSuccess} />
       <p className="text-xs text-muted-foreground leading-relaxed">
-        이미 가입한 회원의 국내 휴대폰 번호만 사용할 수 있습니다. 해외 번호이거나 처음이라면 소셜 계정이나 이메일을 이용해주세요.
+        처음이면 인증한 번호로 가입됩니다. 국내 휴대폰 번호만 사용할 수 있으니 해외 번호라면 소셜 계정이나 이메일을 이용해주세요.
       </p>
     </div>
   );

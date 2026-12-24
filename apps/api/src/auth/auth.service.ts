@@ -541,16 +541,17 @@ export class AuthService {
     provider: SocialProvider,
     profile: { providerUserId: string } & Record<string, any>,
   ) {
-    if (!client.autoGrant) {
-      throw new ForbiddenException(
-        '동의 화면을 생략하도록 등록된 서비스만 사용할 수 있습니다.',
-      );
-    }
+    this.assertAutoGrant(client);
     const user = await this.findOrCreateSocialUser(
       provider,
       profile.providerUserId,
       profile,
     );
+    return this.grantMemberProfile(client, user);
+  }
+
+  /** 서비스 연결(동의)을 기록하고 동의 범위의 프로필을 돌려준다. */
+  private async grantMemberProfile(client: OauthClient, user: User) {
     const scope = client.allowedScopes.join(' ');
     await this.updateGrant(user.id, client.clientId, scope);
     return { sub: user.id, ...this.buildScopedClaims(user, scope) };
@@ -567,11 +568,7 @@ export class AuthService {
     provider: SocialProvider,
     providerUserId: string,
   ): Promise<string | null> {
-    if (!client.autoGrant) {
-      throw new ForbiddenException(
-        '동의 화면을 생략하도록 등록된 서비스만 사용할 수 있습니다.',
-      );
-    }
+    this.assertAutoGrant(client);
     const account = await this.socialAccountRepo.findOne({
       where: { provider, providerUserId },
       relations: ['user'],
@@ -655,14 +652,19 @@ export class AuthService {
     });
   }
 
+  /** 동의 화면 없이 회원을 다루는 서비스 서버용 경로는 동의 생략(autoGrant) 서비스만 쓴다. */
+  assertAutoGrant(client: OauthClient) {
+    if (!client.autoGrant) {
+      throw new ForbiddenException('동의 화면을 생략하도록 등록된 서비스만 사용할 수 있습니다.');
+    }
+  }
+
   /**
    * 서비스가 다른 회원의 로그인 수단을 건드리지 못하게, 그 서비스에 동의가 살아 있는 회원인지 본다.
    * 동의 화면 없이 회원을 다루는 경로라 동의 생략(autoGrant) 서비스만 쓸 수 있다.
    */
   async assertClientMember(client: OauthClient, userId: string) {
-    if (!client.autoGrant) {
-      throw new ForbiddenException('동의 화면을 생략하도록 등록된 서비스만 사용할 수 있습니다.');
-    }
+    this.assertAutoGrant(client);
     const grant = await this.oauthGrantRepo.findOne({
       where: { userId, clientId: client.clientId, status: GrantStatus.ACTIVE },
     });
@@ -908,34 +910,105 @@ export class AuthService {
   }
 
   /**
-   * 문자 코드로 확인한 번호의 회원으로 로그인한다. 신규 가입은 시키지 않는다.
+   * 문자 코드로 확인한 번호의 회원으로 로그인한다. 그 번호를 쓰는 계정이 하나도 없으면 새로 가입시킨다
+   * (이름 등은 웹의 가입 정보 화면이 받는다).
    * 🔴 코드가 맞은 뒤에만 부른다 — 여기서 나가는 안내는 번호 주인에게만 보여야 한다.
    */
   async createPhoneSession(verifiedPhone: string) {
     return this.userRepo.manager.transaction(async (manager) => {
-      // 잠근 뒤 판정한다. 그 사이 번호를 바꾼 회원은 조건에서 빠진다.
-      const owners = (await manager.find(User, {
-        where: { phone: verifiedPhone }, order: { id: 'ASC' }, lock: { mode: 'pessimistic_write' },
-      })).filter(isPhoneTrusted);
-      const active = owners.filter((user) => user.status === UserStatus.ACTIVE);
-      if (active.length > 1) {
-        throw new ConflictException(
-          '이 번호를 쓰는 계정이 여러 개라 문자로 로그인할 수 없습니다. 다른 로그인 수단을 이용하거나 고객센터에 문의해주세요.',
-        );
-      }
-      if (!active.length) {
-        if (owners.length) this.assertActive(owners[0]);
+      const owners = await this.lockPhoneOwners(manager, verifiedPhone);
+      const member = await this.resolvePhoneMember(manager, owners);
+      if (!member && owners.length) {
         throw new NotFoundException(
-          '이 번호로 로그인할 수 있는 계정이 없습니다. 소셜 계정이나 이메일로 로그인하거나 가입해주세요.',
+          '이 번호가 적힌 계정이 있지만 확인된 번호가 아니라 문자로 로그인할 수 없습니다. 전에 쓰던 소셜 계정이나 이메일로 로그인해주세요.',
         );
       }
-      const [user] = active;
-      // 번호를 가로채는 것(유심 복제 등)만으로 플랫폼 관리 권한을 얻지 못하게 한다.
-      if (user.roles?.includes(UserRole.ADMIN)) {
-        throw new ForbiddenException('관리자 계정은 문자로 로그인할 수 없습니다. 다른 로그인 수단을 이용해주세요.');
-      }
-      if (!user.phoneVerified) await manager.update(User, user.id, { phoneVerified: true });
+      const user = member ?? await this.createPhoneUser(manager, verifiedPhone);
       return this.issueTemporarySession(user.id, manager);
+    });
+  }
+
+  /**
+   * 서비스 서버용 문자 로그인. 회원 규칙은 `createPhoneSession` 과 같지만 세션을 만들지 않고,
+   * 번호를 쓰는 계정이 하나도 없으면 가입시키는 대신 null 을 준다(서비스가 이름을 받아 가입시킨다).
+   */
+  async loginWithVerifiedPhone(client: OauthClient, verifiedPhone: string) {
+    this.assertAutoGrant(client);
+    const member = await this.userRepo.manager.transaction(async (manager) => {
+      const owners = await this.lockPhoneOwners(manager, verifiedPhone);
+      const user = await this.resolvePhoneMember(manager, owners);
+      if (!user && owners.length) await this.rejectTakenPhone(owners);
+      return user;
+    });
+    return member && this.grantMemberProfile(client, member);
+  }
+
+  /** 서비스 서버용 문자 가입. 가입표로 확인한 번호에만 부른다. */
+  async signupWithVerifiedPhone(
+    client: OauthClient,
+    verifiedPhone: string,
+    profile: { name: string; birthDate?: string },
+  ) {
+    this.assertAutoGrant(client);
+    const user = await this.userRepo.manager.transaction(async (manager) => {
+      const owners = await this.lockPhoneOwners(manager, verifiedPhone);
+      if (owners.length) await this.rejectTakenPhone(owners);
+      return this.createPhoneUser(manager, verifiedPhone, profile);
+    });
+    return this.grantMemberProfile(client, user);
+  }
+
+  /**
+   * 이 번호가 적힌 계정 전부(신뢰 여부와 무관). 잠근 뒤 읽으므로 그 사이 번호를 바꾼 회원은 빠진다.
+   * `users.phone` 에는 유니크 제약이 없어, 같은 번호의 문자 가입 둘이 겹치지 않게 번호 단위로도 잠근다.
+   */
+  private async lockPhoneOwners(manager: EntityManager, phone: string): Promise<User[]> {
+    await manager.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`phone-login:${phone}`]);
+    return manager.find(User, {
+      where: { phone }, order: { id: 'ASC' }, lock: { mode: 'pessimistic_write' },
+    });
+  }
+
+  /** 문자로 확인한 번호가 가리키는 회원. 신뢰할 수 있는 번호의 계정이 없으면 null, 들여보낼 수 없으면 던진다. */
+  private async resolvePhoneMember(manager: EntityManager, phoneOwners: User[]): Promise<User | null> {
+    const owners = phoneOwners.filter(isPhoneTrusted);
+    const active = owners.filter((user) => user.status === UserStatus.ACTIVE);
+    if (active.length > 1) {
+      throw new ConflictException(
+        '이 번호를 쓰는 계정이 여러 개라 문자로 로그인할 수 없습니다. 다른 로그인 수단을 이용하거나 고객센터에 문의해주세요.',
+      );
+    }
+    if (!active.length) {
+      if (owners.length) this.assertActive(owners[0]);
+      return null;
+    }
+    const [user] = active;
+    // 번호를 가로채는 것(유심 복제 등)만으로 플랫폼 관리 권한을 얻지 못하게 한다.
+    if (user.roles?.includes(UserRole.ADMIN)) {
+      throw new ForbiddenException('관리자 계정은 문자로 로그인할 수 없습니다. 다른 로그인 수단을 이용해주세요.');
+    }
+    if (!user.phoneVerified) {
+      await manager.update(User, user.id, { phoneVerified: true });
+      user.phoneVerified = true;
+    }
+    return user;
+  }
+
+  private createPhoneUser(
+    manager: EntityManager, phone: string, profile: { name: string; birthDate?: string } = { name: '' },
+  ) {
+    return manager.save(manager.create(User, { ...profile, phone, phoneVerified: true }));
+  }
+
+  /** 이미 계정에 적힌 번호라 가입시키지 않는다. 살아 있는 계정의 로그인 수단만 알려 준다. */
+  private async rejectTakenPhone(owners: User[]): Promise<never> {
+    const active = owners.filter((user) => user.status === UserStatus.ACTIVE);
+    const methods = await Promise.all(active.map((user) => this.loginMethodsOf(user)));
+    throw new ConflictException({
+      statusCode: 409,
+      message: '이미 가입된 정보입니다. 기존 로그인 수단을 사용해주세요.',
+      code: ACCOUNT_EXISTS,
+      methods: [...new Set(methods.flat())],
     });
   }
 

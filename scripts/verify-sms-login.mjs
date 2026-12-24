@@ -30,6 +30,9 @@ if (process.argv[2] !== '--child') {
   // 무작위 16진 문자열 속 숫자는 번호로 보지 않는다
   assert.ok(!logged(/(?<![0-9a-z])01[016789]-?\d{3,4}-?\d{4}(?![0-9a-z])/), '로그에 전화번호가 남았다');
   assert.ok(!logged(/인증번호 \d{6}|"?code"?: "?\d{6}/), '로그에 인증번호가 남았다');
+  assert.ok(logged(/sso\/phone-login\/signup/), '서비스용 문자 로그인 요청도 기록되어야 한다');
+  assert.ok(!logged(/"?(binding|signupTicket|challengeId)"?: "?[a-f0-9]{64}/), '로그에 요청 묶음 값이나 가입표가 남았다');
+  assert.ok(!logged(/plan-secret|cGxhbi/), '로그에 서비스 시크릿이 남았다');
   assert.ok(!logged(/aligo-test-key/), '로그에 알리고 키가 남았다');
   console.log('✔ 로그: 요청·외부 호출 기록에 번호·코드·알리고 키가 남지 않는다');
   console.log('문자 로그인 검증 통과. 실제 문자는 보내지 않았다.');
@@ -252,13 +255,30 @@ try {
   passed('번호: 해외·유선·잘못된 번호는 문자를 보내지 않고 안내와 함께 거절');
 
   // ── 회원 찾기 ──
-  const none = (await signIn('01099990000', 404)).response.body.message;
+  // 번호를 쓰는 계정이 하나도 없으면 가입시킨다. 이름 등은 /register 가 받는다
   const count = async () => Number((await seedSource.query('SELECT count(*) FROM users'))[0].count);
   const total = await count();
-  await signIn('01099990001', 404);
-  assert.equal(await count(), total, '신규 가입을 시키지 않는다');
+  {
+    const { browser, userId } = await signIn('01099990000');
+    let created = await row(userId);
+    assert.deepEqual([created.phone, created.phoneVerified, created.name, created.email, created.loginEmail, created.status],
+      ['01099990000', true, '', null, null, 'ACTIVE']);
+    assert.equal((await signIn('01099990000')).userId, userId, '다시 들어오면 같은 회원이다');
+    assert.equal(await count(), total + 1);
+    // /register 는 번호를 E.164 로 보낸다. 같은 번호면 확인 상태가 남고, 바꾸면 풀린다
+    const form = { name: '새회원', nickname: '', email: 'new@example.test', birthDate: '1990-01-01', gender: 'U' };
+    await call(browser, 'patch', '/auth/me', { ...form, phone: '+821099990000' }, 200);
+    created = await row(userId);
+    assert.deepEqual([created.name, created.nickname, created.phoneVerified], ['새회원', '새회원', true]);
+    await call(browser, 'post', '/auth/refresh', {}, 201);
+    await call(browser, 'patch', '/auth/me', { ...form, phone: '+821099990002' }, 200);
+    created = await row(userId);
+    assert.deepEqual([created.phone, created.phoneVerified], ['01099990002', false]);
+    assert.ok(created.metadata.phoneChangedAt);
+    await signIn('01099990002', 404);
+  }
 
-  // 대상 밖의 미확인 회원은 없는 것과 같다
+  // 확인되지 않은 번호의 계정만 있으면 들여보내지도 새로 가입시키지도 않는다
   const outsiders = {
     '01022220001': {},
     '01022220002': { metadata: imported({ action: 'linked' }) }, // 이관이 번호를 옮긴 회원이 아니다
@@ -269,7 +289,9 @@ try {
   };
   for (const [phone, data] of Object.entries(outsiders)) {
     const id = await member({ phone, ...data });
-    assert.equal((await signIn(phone, 404)).response.body.message, none);
+    const before = await count();
+    assert.match((await signIn(phone, 404)).response.body.message, /확인된 번호가 아니라/);
+    assert.equal(await count(), before);
     assert.equal((await row(id)).phoneVerified, false);
   }
   // 미확인 회원이 같은 번호를 적어 두어도 확인된 주인의 로그인을 막지 못한다
@@ -294,11 +316,11 @@ try {
   const admin = await member({ phone: '01055550001', metadata: imported(), roles: '{USER,ADMIN}' });
   assert.match((await signIn('01055550001', 403)).response.body.message, /관리자/);
   assert.equal((await row(admin)).phoneVerified, false);
-  passed('회원: 0명 안내(가입 없음), 미확인 번호 제외, 중복 번호 거절, 정지·탈퇴 401, 관리자 403');
+  passed('회원: 0명이면 가입(번호를 바꾸면 확인 해제), 미확인 번호 제외, 중복 번호 거절, 정지·탈퇴 401, 관리자 403');
 
   // 발송 응답은 회원 상태와 무관하게 같다
   const shapes = new Set();
-  for (const phone of ['01011110001', '01099990000', '01022220001', '01033330001', '01044440001', '01055550001']) {
+  for (const phone of ['01011110001', '01099990009', '01022220001', '01033330001', '01044440001', '01055550001']) {
     await reset();
     const { response } = await send(client(), phone);
     shapes.add(JSON.stringify([response.status, { ...response.body, challengeId: response.body.challengeId.length }]));
@@ -373,6 +395,155 @@ try {
     await call(browser, 'post', '/auth/refresh', {}, 401);
   }
   passed('세션: 1시간 절대 만료, 갱신 회전, SSO authorize·토큰 교환, 마지막 수단 해제 거절, 정지·번호 변경 시 갱신 거절');
+
+  // ── 서비스 서버용 문자 로그인(/sso/phone-login) ──
+  {
+    const LONG = '아주아주긴서비스이름입니다그래서잘려야합니다';
+    await seedSource.query(`INSERT INTO oauth_clients ("clientId", "clientSecret", "clientName", "redirectUris", "autoGrant", "allowedScopes") VALUES
+      ('plan', 'plan-secret', '햅삐플랜', 'https://plan.example/cb', true, 'openid,profile,email,phone'),
+      ('other', 'other-secret', '${LONG}', 'https://other.example/cb', true, 'openid,profile'),
+      ('consent', 'consent-secret', '동의필요', 'https://consent.example/cb', false, 'openid')`);
+    const basic = (id, secret = `${id}-secret`) => `Basic ${Buffer.from(`${id}:${secret}`).toString('base64')}`;
+    const clientIp = '203.0.113.5';
+    const api = async (action, body, expected = 200, authorization = basic('plan')) => {
+      const response = await http.post(`/sso/phone-login/${action}`).set(authorization ? { Authorization: authorization } : {}).send(body);
+      assert.equal(response.status, expected, `${action} → ${response.status} ${response.body?.message ?? ''}`);
+      assert.equal(response.headers['set-cookie'], undefined, '세션을 만들지 않는다');
+      if (expected === 200) assert.equal(response.headers['cache-control'], 'private, no-store');
+      return response.body;
+    };
+    const start = async (loginPhone, auth) => {
+      await reset();
+      const { challengeId, binding, ...rest } = await api('request', { loginPhone, clientIp }, 200, auth);
+      assert.deepEqual(rest, { expiresIn: 300, retryAfter: 60 });
+      return { loginPhone, clientIp, challengeId, binding, code: sent.at(-1).code };
+    };
+    const login = async (phone, expected) => api('verify', await start(phone), expected);
+    const grants = (id) => seedSource.query('SELECT "clientId", "grantedScopes", status FROM oauth_grants WHERE "userId" = $1', [id]);
+    const sessions = async () => Number((await seedSource.query('SELECT count(*) FROM refresh_tokens'))[0].count);
+    const openSessions = await sessions();
+
+    // 인증·입력 확인은 문자를 보내기 전에 끝난다
+    await reset();
+    let before = sent.length;
+    const ask = { loginPhone: '01011110001', clientIp };
+    for (const action of ['request', 'verify', 'signup']) {
+      await api(action, ask, 401, null);
+      await api(action, ask, 401, basic('plan', 'wrong'));
+      await api(action, ask, 403, basic('consent'));
+    }
+    for (const ip of [undefined, '', 'nope', ['203.0.113.5'], '203.0.113.5, 1.1.1.1']) await api('request', { ...ask, clientIp: ip }, 400);
+    await api('request', { ...ask, loginPhone: '+14155550123' }, 400);
+    assert.equal(sent.length, before);
+    assert.equal((await redis.keys('*')).length, 0);
+
+    // 발신 이름: 서비스 이름을 싣고 단문 한도를 지킨다
+    const bytes = (text) => [...text].reduce((n, c) => n + (c.charCodeAt(0) > 127 ? 2 : 1), 0);
+    await start('01011110001');
+    assert.match(sent.at(-1).text, /^\[햅삐플랜\] 로그인 인증번호 \d{6}\n/);
+    await start('01011110001', basic('other'));
+    assert.match(sent.at(-1).text, /^\[아주아주긴서비스이름입\] 로그인/);
+    assert.ok(bytes(sent.at(-1).text) <= 90);
+
+    // 기존 회원: 동의를 기록하고 동의 범위 프로필만 준다
+    let ticket = await start('01011110001');
+    await api('verify', { ...ticket, binding: 'a'.repeat(64) }, 400);
+    await api('verify', { ...ticket, code: other(ticket.code) }, 400);
+    await api('verify', { ...ticket, loginPhone: '01011110002' }, 400);
+    await api('verify', ticket, 400, basic('other')); // 다른 서비스가 쓰지 못한다
+    const asBrowser = client();
+    asBrowser.jar.set('sms_login_challenge', ticket.binding);
+    await verify(asBrowser, ticket, 400); // 웹 로그인과도 섞이지 않는다
+    const profile = await api('verify', ticket);
+    assert.deepEqual(Object.keys(profile).sort(), ['birthdate', 'email', 'name', 'nickname', 'phone_number', 'picture', 'sub']);
+    assert.deepEqual([profile.sub, profile.phone_number], [alice, '01011110001']);
+    assert.deepEqual(await grants(alice), [{ clientId: 'plan', grantedScopes: 'openid,profile,email,phone', status: 'ACTIVE' }]);
+    await api('verify', ticket, 400);
+    const web = client(); // 웹에서 받은 코드도 서비스 쪽에서 통하지 않는다
+    await reset();
+    const webCode = (await send(web, '01011110001')).payload;
+    await api('verify', { ...webCode, clientIp, binding: web.jar.get('sms_login_challenge') }, 400);
+    const fresh = await member({ phone: '01012120001', metadata: imported() });
+    assert.equal((await login('01012120001')).sub, fresh);
+    assert.equal((await row(fresh)).phoneVerified, true);
+
+    // 회원 규칙은 웹과 같다
+    assert.equal((await login('01033330001', 409)).code, undefined);
+    await login('01044440001', 401);
+    await login('01044440002', 401);
+    await login('01055550001', 403);
+    const typed = await member({ phone: '01012120002', loginEmail: 'typed@example.test' });
+    await seedSource.query(`INSERT INTO user_social_accounts ("userId", provider, "providerUserId") VALUES ($1, 'naver', 'n-typed')`, [typed]);
+    const exists = await login('01012120002', 409);
+    assert.deepEqual([exists.code, exists.methods, exists.signupTicket], ['ACCOUNT_EXISTS', ['naver', 'email'], undefined]);
+    assert.deepEqual(await grants(typed), []);
+
+    // 가입표
+    before = await count();
+    const fresh1 = await login('01012130001');
+    assert.deepEqual(Object.keys(fresh1).sort(), ['signupTicket', 'sub']);
+    assert.equal(fresh1.sub, null);
+    assert.equal(await count(), before, '확인만으로는 가입되지 않는다');
+    const [key] = await redis.keys('sms-test:sms-auth:ticket:*');
+    assert.ok(!key.includes(fresh1.signupTicket));
+    const ttl = await redis.ttl(key.replace('sms-test:', ''));
+    assert.ok(ttl > 590 && ttl <= 600);
+    const join = { signupTicket: fresh1.signupTicket, name: ' 새 손님 ', birthDate: '1991-02-03', email: 'm1@example.test' };
+    for (const bad of [{ name: '' }, { name: '  ' }, { name: ['x'] }, { name: 'x'.repeat(51) }, { birthDate: '1991-02-30' }, { birthDate: '19910203' }, { birthDate: '2999-01-01' }, { birthDate: {} }]) {
+      await api('signup', { ...join, ...bad }, 400);
+    }
+    for (const bad of [undefined, 'a'.repeat(64), { $ne: 1 }]) await api('signup', { ...join, signupTicket: bad }, 400);
+    await api('signup', join, 400, basic('other')); // 다른 서비스의 표는 쓰지도 없애지도 못한다
+    const joined = await api('signup', { ...join, roles: ['ADMIN'], phone: '바꿔치기' });
+    assert.deepEqual([joined.name, joined.birthdate, joined.phone_number, joined.email ?? null], ['새 손님', '1991-02-03', '01012130001', null]);
+    const created = await row(joined.sub);
+    assert.deepEqual([created.phone, created.phoneVerified, created.email, created.loginEmail, created.roles],
+      ['01012130001', true, null, null, ['USER']], '확인되지 않은 이메일은 저장하지 않는다');
+    assert.equal((await grants(joined.sub))[0].status, 'ACTIVE');
+    await api('signup', join, 400); // 1회용
+    assert.equal((await login('01012130001')).sub, joined.sub);
+    assert.equal((await signIn('01012130001')).userId, joined.sub, '웹에서도 같은 회원이다');
+    await seedSource.query(`DELETE FROM refresh_tokens WHERE "userId" = $1`, [joined.sub]);
+
+    // 같은 표 둘, 같은 번호의 다른 표 둘 — 어느 쪽이든 회원은 하나만 생긴다
+    const race = async (bodies) => (await Promise.all(bodies.map((body) => http.post('/sso/phone-login/signup')
+      .set('Authorization', basic('plan')).send(body)))).map((r) => r.status).sort();
+    const same = { name: '하나', signupTicket: (await login('01012130002')).signupTicket };
+    assert.deepEqual(await race([same, same, same]), [200, 400, 400]);
+    const first = (await login('01012130003')).signupTicket;
+    const second = await start('01012130003'); // reset 이 표를 지우므로 두 번째 뒤에 되살린다
+    const secondTicket = (await api('verify', second)).signupTicket;
+    const [live] = await redis.keys('sms-test:sms-auth:ticket:*');
+    assert.ok(live);
+    const { SmsAuthService: Sms } = await compiled('auth/sms-auth.service.js');
+    const extra = await app.get(Sms).issueSignupTicket({ clientId: 'plan', clientName: '' }, '01012130003');
+    await api('signup', { name: '둘', signupTicket: first }, 400);
+    assert.deepEqual(await race([{ name: '둘', signupTicket: secondTicket }, { name: '둘', signupTicket: extra }]), [200, 409]);
+    for (const phone of ['01012130002', '01012130003']) {
+      assert.equal(Number((await seedSource.query('SELECT count(*) FROM users WHERE phone = $1', [phone]))[0].count), 1);
+    }
+    // 표를 받은 사이 다른 회원이 그 번호를 적었다
+    const late = (await login('01012130004')).signupTicket;
+    await member({ phone: '01012130004' });
+    assert.equal((await api('signup', { name: '늦음', signupTicket: late }, 409)).code, 'ACCOUNT_EXISTS');
+    const expired = (await login('01012130005')).signupTicket;
+    for (const k of await redis.keys('sms-test:sms-auth:ticket:*')) await redis.expire(k.replace('sms-test:', ''), -1);
+    await api('signup', { name: '만료', signupTicket: expired }, 400);
+    assert.equal(await sessions(), openSessions, '세션을 만들지 않는다');
+
+    // 한도·미설정은 웹과 같다. 접속자 한도는 서비스가 알려 준 IP 로 센다
+    await start('01011110001');
+    assert.ok((await api('request', ask, 429)).retryAfter > 0);
+    await reset();
+    for (let i = 0; i < 20; i++) await api('request', { loginPhone: `0108877${String(i).padStart(4, '0')}`, clientIp });
+    await api('request', { loginPhone: '01088779999', clientIp }, 429);
+    await api('request', { loginPhone: '01088779999', clientIp: '203.0.113.6' });
+    const saved = process.env.API_ALIGO_API_KEY;
+    process.env.API_ALIGO_API_KEY = '';
+    await api('request', { loginPhone: '01088779998', clientIp }, 503);
+    process.env.API_ALIGO_API_KEY = saved;
+  }
+  passed('서비스 서버용: 인증·autoGrant, 서비스별 코드 분리, 회원 규칙, 가입표(1회용·서비스 묶음·만료), 동시 가입 1건, 이메일 미저장, 한도');
 
   // ── 발송 제한 ──
   await reset();

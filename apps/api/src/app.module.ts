@@ -92,6 +92,13 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
             'req.body.code',
             'req.body.loginPhone', // 문자 로그인 번호
             'req.body.challengeId',
+            // 서비스 서버용 문자 로그인(/sso/phone-login). 응답 본문도 기록되므로 함께 가린다
+            'req.body.binding',
+            'req.body.signupTicket',
+            'res.body.challengeId',
+            'res.body.binding',
+            'res.body.signupTicket',
+            'res.body.phone_number',
             'req.body.token',
             'req.body.turnstileToken',
             'req.body.secret',
