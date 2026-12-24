@@ -52,7 +52,14 @@ try {
       const req = route.request(), url = new URL(req.url());
       const endpoint = url.pathname.slice('/api'.length);
       let status = 200, body = {};
-      if (endpoint === '/auth/me') { status = state.loggedIn ? 200 : 401; body = state.loggedIn ? state.user : {}; }
+      if (endpoint === '/auth/me' && req.method() === 'PATCH') {
+        const data = req.postDataJSON();
+        (state.saves ??= []).push(data);
+        // 문자가 유일한 로그인 수단인 회원: 확인하지 않은 새 번호는 거절한다
+        if (state.smsOnly && data.phone !== '+82' + state.user.phone.slice(1)) {
+          status = 409; body = { code: 'PHONE_VERIFICATION_REQUIRED', message: '새 번호를 문자로 확인해야 바꿀 수 있습니다.' };
+        } else { const { phone, ...rest } = data; Object.assign(state.user, rest); body = state.user; }
+      } else if (endpoint === '/auth/me') { status = state.loggedIn ? 200 : 401; body = state.loggedIn ? state.user : {}; }
       else if (endpoint === '/auth/refresh') status = 401;
       else if (endpoint === '/auth/email/status') body = { enabled: state.enabled, turnstileSiteKey: state.siteKey ?? null };
       else if (endpoint === '/auth/sms/status') body = { enabled: state.smsEnabled === true, turnstileSiteKey: state.siteKey ?? null };
@@ -65,6 +72,7 @@ try {
         if (data.code !== '123456') { status = 400; body = { message: '인증코드가 올바르지 않습니다.' }; }
         else {
           state.loggedIn = true;
+          if (endpoint === '/auth/sms/link/verify') state.user.phone = data.loginPhone.replace(/\D/g, '');
           if (endpoint === '/auth/email/link/verify') state.user.loginEmail = data.email;
           body = { message: '인증되었습니다.' };
         }
@@ -188,6 +196,36 @@ try {
   assert.equal(sms.state.verified.endpoint, '/auth/sms/verify');
   assert.deepEqual(sms.state.verified.body, { loginPhone: '010-1234-5678', challengeId: 'a'.repeat(64), code: '123456' });
   await sms.ctx.close();
+
+  // 문자로만 로그인하는 회원이 번호를 바꾸면 새 번호를 확인한 뒤 이어서 저장한다(가입 정보·내 정보)
+  for (const { url, submit, email } of [
+    { url: '/register?' + params, submit: '가입 완료', email: '' },
+    { url: '/profile', submit: '변경사항 저장', email: 'member@example.test' },
+  ]) {
+    const change = await context({ smsEnabled: true, smsOnly: true, loggedIn: true, siteKey: 'site-key', user: { ...account, email } });
+    await change.ctx.route('**/api/auth/authorize**', route => route.fulfill({ contentType: 'text/html', body: 'authorized' }));
+    if (url === '/profile') await change.page.setViewportSize({ width: 390, height: 844 });
+    await change.page.goto(origin + url);
+    await change.page.locator('#phone').fill('010-9999-0002');
+    await change.page.locator('#email').fill('new@example.test');
+    await change.page.getByRole('button', { name: submit, exact: true }).click();
+    const dialog = change.page.getByRole('dialog');
+    await dialog.getByText('새 번호 확인', { exact: true }).waitFor();
+    assert.equal(await dialog.getByLabel('휴대폰 번호', { exact: true }).inputValue(), '010-9999-0002');
+    assert.equal(await dialog.getByLabel('휴대폰 번호', { exact: true }).getAttribute('readonly'), '');
+    await dialog.getByRole('button', { name: '인증코드 받기', exact: true }).click();
+    await dialog.getByLabel('6자리 인증코드').fill('123456');
+    if (process.env.PHONE_UI_SCREENSHOT) await change.page.screenshot({ path: `${process.env.PHONE_UI_SCREENSHOT}${new URL(origin + url).pathname.slice(1)}.png` });
+    assert.equal(change.state.saves.length, 1, '확인 전에는 다시 저장하지 않는다');
+    await dialog.getByRole('button', { name: '인증하고 번호 변경', exact: true }).click();
+    if (url === '/profile') await change.page.getByText('정보가 성공적으로 수정되었습니다.', { exact: true }).waitFor();
+    else await change.page.waitForURL(target => target.pathname === '/api/auth/authorize');
+    assert.equal(change.state.requests[0].endpoint, '/auth/sms/link/request');
+    assert.equal(change.state.verified.endpoint, '/auth/sms/link/verify');
+    assert.deepEqual(change.state.saves.map(save => [save.phone, save.email]), Array(2).fill(['+821099990002', 'new@example.test']));
+    await change.ctx.close();
+  }
+  console.log('Browser: SMS-only members confirm a new phone number before it is saved, on signup and profile.');
 
   const smsOff = await context();
   await smsOff.page.goto(origin + '/login');

@@ -26,7 +26,7 @@ import { OauthClientAdmin } from './entities/oauth-client-admin.entity.js';
 import { OauthClientAccess } from './entities/oauth-client-access.entity.js';
 import { verifyClientCredentials } from './service-client-auth.js';
 import { IdTokenKeyService, oidcIssuer } from './id-token-key.service.js';
-import { parsePhone } from '../common/utils/phone.util.js';
+import { parseKoreanMobile, parsePhone } from '../common/utils/phone.util.js';
 import {
   SSO_TOKEN_TYPE,
   type AccessTokenPayload,
@@ -53,8 +53,14 @@ const SELF_EDITABLE_PROFILE_FIELDS = [
 /** 소셜 가입이 기존 회원과 겹쳐 거절됐다는 표시(응답의 `code`). */
 export const ACCOUNT_EXISTS = 'ACCOUNT_EXISTS';
 
+/** 새 번호를 문자로 확인해야 바꿀 수 있다는 표시(응답의 `code`). 웹이 이 값을 보고 확인 창을 띄운다. */
+const PHONE_VERIFICATION_REQUIRED = 'PHONE_VERIFICATION_REQUIRED';
+
 // 햅삐플랜에서 옮겨 온 회원의 번호는 그쪽에서 쓰던 연락처라 문자 로그인 대상으로 인정한다.
 const PHONE_IMPORT_SOURCE = 'hapbbi';
+
+const PHONE_CHANGED_METADATA =
+  `jsonb_set(COALESCE(metadata, '{}'::jsonb), '{phoneChangedAt}', to_jsonb(now()))`;
 
 /**
  * 문자 로그인으로 들어올 수 있는 번호인지. 본인이 직접 입력한 미확인 번호는 아니다 —
@@ -602,7 +608,8 @@ export class AuthService {
     }
 
     // 전화번호는 연락처 필드다. 직접 입력한 번호로는 문자 로그인이 되지 않는다(isPhoneTrusted).
-    // 본인이 자유롭게 고칠 수 있고, 형식 정규화와 중복 확인만 한다.
+    // 본인이 자유롭게 고칠 수 있고, 형식 정규화와 중복 확인만 한다. 단, 문자가 유일한 로그인 수단이면
+    // 미확인 번호로 바꾸는 순간 다시 들어올 길이 없어지므로 새 번호를 확인한 뒤에만 바꾼다(changeVerifiedPhone).
     // 직접 입력한 번호는 출처가 확인되지 않았으므로 phoneVerified=false 로 내린다 —
     // 알림톡·결제처럼 «주인이 확인된 번호»가 필요한 곳은 그 컬럼을 봐야 한다.
     if (data.phone !== undefined) {
@@ -614,6 +621,18 @@ export class AuthService {
       const current = await this.getUserById(userId);
       if (phone !== current.phone) {
         await this.assertPhoneNotTaken(userId, phone);
+        if (!current.loginEmail && !(await this.socialAccountRepo.existsBy({ userId }))) {
+          if (!parseKoreanMobile(phone)) {
+            throw new BadRequestException(
+              '지금은 문자로만 로그인할 수 있어 국내 휴대폰 번호로만 바꿀 수 있습니다. 다른 번호를 쓰려면 소셜 계정이나 이메일 로그인을 먼저 연결해주세요.',
+            );
+          }
+          throw new ConflictException({
+            statusCode: 409,
+            message: '새 번호를 문자로 확인해야 바꿀 수 있습니다.',
+            code: PHONE_VERIFICATION_REQUIRED,
+          });
+        }
         patch.phone = phone;
         patch.phoneVerified = false;
         phoneChanged = true;
@@ -625,11 +644,30 @@ export class AuthService {
         ...patch,
         // 이관 표식(memberImports)은 재실행·되돌리기 기준이라 지우지 않고, 번호가 바뀐 사실만 남긴다(isPhoneTrusted).
         ...(phoneChanged && {
-          metadata: () => `jsonb_set(COALESCE(metadata, '{}'::jsonb), '{phoneChangedAt}', to_jsonb(now()))`,
+          metadata: () => PHONE_CHANGED_METADATA,
         }),
       });
     }
     return this.getMyProfile(userId);
+  }
+
+  /** 문자 코드로 확인한 새 번호로 바꾼다. 확인된 번호라 이 번호로 계속 문자 로그인할 수 있다. */
+  async changeVerifiedPhone(userId: string, verifiedPhone: string) {
+    await this.userRepo.manager.transaction(async (manager) => {
+      const owners = await this.lockPhoneOwners(manager, verifiedPhone);
+      if (owners.some((owner) => owner.id !== userId)) {
+        throw new ConflictException('이미 다른 계정에서 사용 중인 전화번호입니다.');
+      }
+      const user = await manager.findOne(User, {
+        where: { id: userId }, lock: { mode: 'pessimistic_write' },
+      });
+      if (!user || user.status !== UserStatus.ACTIVE) throw new UnauthorizedException();
+      await manager.update(User, userId, {
+        phone: verifiedPhone,
+        phoneVerified: true,
+        ...(user.phone !== verifiedPhone && { metadata: () => PHONE_CHANGED_METADATA }),
+      });
+    });
   }
 
   async getSocialAccounts(userId: string) {

@@ -5,7 +5,8 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../hooks/useAuth';
 import { apiFetch } from '@/lib/api';
 import { CONFIG } from '@/lib/constants';
-import { isProfileComplete } from '@/lib/profile';
+import { isProfileComplete, PHONE_VERIFICATION_REQUIRED } from '@/lib/profile';
+import { PhoneChangeDialog } from '@/components/email-code-form';
 import { resolvePostAuthDestination } from '@/lib/auth-redirect';
 import { openPostcodeSearch } from '@/lib/postcode';
 import {
@@ -53,6 +54,8 @@ function RegisterForm() {
   // 국가는 저장 형식(국내 표기 / E.164)을 가르므로 따로 받는다.
   const [country, setCountry] = useState<CountryCode>(DEFAULT_COUNTRY);
   const e164 = toE164(country, form.phone);
+  // 문자로만 로그인하는 회원이 번호를 고치면 새 번호를 확인한 뒤 다시 저장한다
+  const [phoneToVerify, setPhoneToVerify] = useState<string | null>(null);
 
   // 주소: 국내는 다음 우편번호(도로명주소·5자리 우편번호가 정확하다), 그 밖의 나라는
   // Stripe Address Element. 해외 주소는 국가별 필수 항목이 달라 Stripe 의 완료 판정을 그대로 쓴다.
@@ -133,6 +136,10 @@ function RegisterForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    await save();
+  };
+
+  const save = async () => {
     setError('');
 
     if (!e164) {
@@ -166,6 +173,10 @@ function RegisterForm() {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
+        if (data?.code === PHONE_VERIFICATION_REQUIRED) {
+          setPhoneToVerify(form.phone);
+          return;
+        }
         const message = Array.isArray(data?.message)
           ? data.message.filter((value: unknown) => typeof value === 'string').join('\n')
           : data?.message;
@@ -189,6 +200,8 @@ function RegisterForm() {
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-muted/40 p-4">
+      <PhoneChangeDialog phone={phoneToVerify} onClose={() => setPhoneToVerify(null)}
+        onSuccess={async () => { setPhoneToVerify(null); await save(); }} />
       <Card className="w-full max-w-md">
         <CardHeader className="text-center">
           <CardTitle className="text-2xl">가입 정보 입력</CardTitle>

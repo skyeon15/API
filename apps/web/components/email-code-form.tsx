@@ -7,6 +7,7 @@ import { apiFetch } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 // 보내는 수단마다 다른 것. 나머지 흐름(사람 확인·재전송·남은 시간)은 같다
 const CHANNELS = {
@@ -21,6 +22,7 @@ const CHANNELS = {
     sendFailed: '인증 메일을 보내지 못했습니다.',
     change: '이메일 변경',
     submit: '이메일로 로그인',
+    link: '인증하고 연결하기',
   },
   sms: {
     // API 요청 로그가 이 이름을 가린다. 바꾸면 app.module.ts 의 redact 도 함께 바꾼다
@@ -34,6 +36,7 @@ const CHANNELS = {
     sendFailed: '인증 문자를 보내지 못했습니다.',
     change: '번호 변경',
     submit: '문자로 로그인',
+    link: '인증하고 번호 변경',
   },
 } as const;
 
@@ -41,6 +44,8 @@ interface FormProps {
   channel: keyof typeof CHANNELS;
   purpose?: 'login' | 'link';
   initialValue?: string;
+  /** 넘겨받은 값으로만 인증한다(이 폼에서 고치지 못한다) */
+  fixedTarget?: boolean;
   onSuccess: () => void | Promise<void>;
 }
 
@@ -59,7 +64,28 @@ export function SmsCodeForm({ onSuccess }: Pick<FormProps, 'onSuccess'>) {
   );
 }
 
-function CodeForm({ channel, purpose = 'login', initialValue = '', onSuccess }: FormProps) {
+/** 문자가 유일한 로그인 수단인 회원이 번호를 바꿀 때 새 번호를 확인한다. `phone` 이 있으면 열린다. */
+export function PhoneChangeDialog({ phone, onClose, onSuccess }: {
+  phone: string | null;
+  onClose: () => void;
+  onSuccess: () => void | Promise<void>;
+}) {
+  return (
+    <Dialog open={phone !== null} onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>새 번호 확인</DialogTitle>
+          <DialogDescription>
+            지금은 문자로만 로그인할 수 있는 계정입니다. 다음에도 로그인할 수 있도록 새 번호를 확인해주세요.
+          </DialogDescription>
+        </DialogHeader>
+        {phone !== null && <CodeForm channel="sms" purpose="link" initialValue={phone} fixedTarget onSuccess={onSuccess} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function CodeForm({ channel, purpose = 'login', initialValue = '', fixedTarget = false, onSuccess }: FormProps) {
   const text = CHANNELS[channel];
   const id = useId();
   const [enabled, setEnabled] = useState<boolean | null>(null);
@@ -165,7 +191,7 @@ function CodeForm({ channel, purpose = 'login', initialValue = '', onSuccess }: 
       <div className="space-y-2">
         <Label htmlFor={`${id}-target`}>{text.label}</Label>
         <Input id={`${id}-target`} {...text.input} value={target} required
-          readOnly={Boolean(challenge)} disabled={busy}
+          readOnly={fixedTarget || Boolean(challenge)} disabled={busy}
           onChange={(event) => setTarget(event.target.value)} />
       </div>
       {challenge && (
@@ -180,8 +206,8 @@ function CodeForm({ channel, purpose = 'login', initialValue = '', onSuccess }: 
           <div className="flex justify-between gap-2">
             <Button type="button" variant="ghost" size="sm" disabled={busy || retryIn > 0 || awaitingHuman}
               onClick={requestCode}>{retryIn > 0 ? `${retryIn}초 후 재전송` : '코드 재전송'}</Button>
-            <Button type="button" variant="ghost" size="sm" disabled={busy}
-              onClick={() => { setChallenge(null); setCode(''); setError(''); }}>{text.change}</Button>
+            {!fixedTarget && <Button type="button" variant="ghost" size="sm" disabled={busy}
+              onClick={() => { setChallenge(null); setCode(''); setError(''); }}>{text.change}</Button>}
           </div>
         </div>
       )}
@@ -201,9 +227,9 @@ function CodeForm({ channel, purpose = 'login', initialValue = '', onSuccess }: 
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <Button className="w-full" type="submit"
         disabled={busy || (challenge ? code.length !== 6 || expiresIn === 0 : retryIn > 0 || awaitingHuman)}>
-        {busy ? '처리 중…' : challenge ? (purpose === 'link' ? '인증하고 연결하기' : text.submit) : retryIn > 0 ? `${retryIn}초 후 다시 요청` : awaitingHuman && !humanFailed ? '보안 확인 중…' : '인증코드 받기'}
+        {busy ? '처리 중…' : challenge ? (purpose === 'link' ? text.link : text.submit) : retryIn > 0 ? `${retryIn}초 후 다시 요청` : awaitingHuman && !humanFailed ? '보안 확인 중…' : '인증코드 받기'}
       </Button>
-      {purpose === 'link' && (
+      {purpose === 'link' && channel === 'email' && (
         <p className="text-xs text-muted-foreground leading-relaxed">
           인증한 이메일로 소셜 로그인 없이 로그인할 수 있습니다. 프로필의 연락처 이메일과 별도로 관리됩니다.
         </p>

@@ -68,15 +68,16 @@ export class SmsAuthService {
     return phone;
   }
 
-  async requestCode(value: unknown, ip: string, client?: SmsClient) {
+  /** `userId` 를 주면 로그인한 회원의 번호 변경용 코드다. 로그인 코드와 서로 통하지 않는다. */
+  async requestCode(value: unknown, ip: string, client?: SmsClient, userId?: string) {
     const phone = this.phone(value);
     return this.codes.issue({
-      target: phone, ip, purpose: purposeOf(client),
+      target: phone, ip, purpose: userId ? 'link' : purposeOf(client), userId,
       deliver: async (code) => {
         // 단문(SMS) 한도 90바이트(EUC-KR) 안이어야 한다
         await this.aligo.sendSms({
           receiverPhone: phone, type: 'SMS',
-          message: `[${senderName(client?.clientName ?? '파란대나무숲')}] 로그인 인증번호 ${code}\n5분 안에 입력하고 남에게 알려주지 마세요.`,
+          message: `[${senderName(client?.clientName ?? '파란대나무숲')}] ${userId ? '번호 변경' : '로그인'} 인증번호 ${code}\n5분 안에 입력하고 남에게 알려주지 마세요.`,
         });
       },
     });
@@ -84,10 +85,10 @@ export class SmsAuthService {
 
   async verifyCode(
     input: { loginPhone?: unknown; code?: unknown; challengeId?: unknown }, binding: unknown, ip: string,
-    client?: SmsClient,
+    client?: SmsClient, userId?: string,
   ) {
     const phone = this.phone(input.loginPhone);
-    await this.codes.consume(input, binding, { target: phone, ip, purpose: purposeOf(client) });
+    await this.codes.consume(input, binding, { target: phone, ip, purpose: userId ? 'link' : purposeOf(client), userId });
     return phone;
   }
 

@@ -1,6 +1,8 @@
 'use client';
 import { apiFetch } from '@/lib/api';
 import { EmailLoginSettings } from '@/components/email-login-settings';
+import { PhoneChangeDialog } from '@/components/email-code-form';
+import { PHONE_VERIFICATION_REQUIRED } from '@/lib/profile';
 import { CONFIG } from '@/lib/constants';
 
 import { useState, useEffect } from 'react';
@@ -90,6 +92,8 @@ export default function ProfilePage() {
   const [socialNotice, setSocialNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [profileError, setProfileError] = useState('');
+  // 문자로만 로그인하는 회원이 번호를 고치면 새 번호를 확인한 뒤 다시 저장한다
+  const [phoneToVerify, setPhoneToVerify] = useState<string | null>(null);
   const [profileSuccess, setProfileSuccess] = useState(false);
 
   useEffect(() => {
@@ -138,6 +142,10 @@ export default function ProfilePage() {
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    await saveProfile();
+  };
+
+  const saveProfile = async () => {
     setProfileError('');
     setProfileSuccess(false);
 
@@ -163,6 +171,10 @@ export default function ProfilePage() {
       if (!res.ok) {
         // 중복 번호처럼 서버가 이유를 주는 경우가 있다 — 삼키지 않는다.
         const data = await res.json().catch(() => ({}));
+        if (data.code === PHONE_VERIFICATION_REQUIRED) {
+          setPhoneToVerify(profile.phone);
+          return;
+        }
         throw new Error(data.message || '');
       }
       await refresh();
@@ -266,6 +278,8 @@ export default function ProfilePage() {
 
   return (
     <div className="min-h-screen bg-muted/40 pb-20">
+      <PhoneChangeDialog phone={phoneToVerify} onClose={() => setPhoneToVerify(null)}
+        onSuccess={async () => { setPhoneToVerify(null); await saveProfile(); }} />
       <header className="border-b bg-background sticky top-0 z-10">
         <div className="max-w-4xl mx-auto px-4 h-14 flex items-center justify-between">
           <div className="flex items-center gap-6">

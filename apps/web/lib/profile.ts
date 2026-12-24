@@ -12,6 +12,9 @@ export const REQUIRED_PROFILE_FIELDS = [
   'email',
 ] as const;
 
+/** 새 번호를 문자로 확인해야 저장된다는 응답 표시(auth.service.ts updateProfile) */
+export const PHONE_VERIFICATION_REQUIRED = 'PHONE_VERIFICATION_REQUIRED';
+
 type ProfileFields = Partial<
   Record<(typeof REQUIRED_PROFILE_FIELDS)[number], unknown>
 >;
