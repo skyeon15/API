@@ -64,7 +64,7 @@ export function SmsCodeForm({ onSuccess }: Pick<FormProps, 'onSuccess'>) {
   );
 }
 
-/** 문자가 유일한 로그인 수단인 회원이 번호를 바꿀 때 새 번호를 확인한다. `phone` 이 있으면 열린다. */
+/** 이미 적힌 전화번호를 바꿀 때 새 번호를 문자로 확인한다. `phone` 이 있으면 열린다. */
 export function PhoneChangeDialog({ phone, onClose, onSuccess }: {
   phone: string | null;
   onClose: () => void;
@@ -76,7 +76,7 @@ export function PhoneChangeDialog({ phone, onClose, onSuccess }: {
         <DialogHeader>
           <DialogTitle>새 번호 확인</DialogTitle>
           <DialogDescription>
-            지금은 문자로만 로그인할 수 있는 계정입니다. 다음에도 로그인할 수 있도록 새 번호를 확인해주세요.
+            전화번호를 바꾸려면 새 번호로 받은 인증코드를 입력해주세요.
           </DialogDescription>
         </DialogHeader>
         {phone !== null && <CodeForm channel="sms" purpose="link" initialValue={phone} fixedTarget onSuccess={onSuccess} />}

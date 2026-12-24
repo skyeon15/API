@@ -55,8 +55,8 @@ try {
       if (endpoint === '/auth/me' && req.method() === 'PATCH') {
         const data = req.postDataJSON();
         (state.saves ??= []).push(data);
-        // 문자가 유일한 로그인 수단인 회원: 확인하지 않은 새 번호는 거절한다
-        if (state.smsOnly && data.phone !== '+82' + state.user.phone.slice(1)) {
+        // 확인하지 않은 새 번호는 거절한다
+        if (data.phone !== '+82' + state.user.phone.slice(1)) {
           status = 409; body = { code: 'PHONE_VERIFICATION_REQUIRED', message: '새 번호를 문자로 확인해야 바꿀 수 있습니다.' };
         } else { const { phone, ...rest } = data; Object.assign(state.user, rest); body = state.user; }
       } else if (endpoint === '/auth/me') { status = state.loggedIn ? 200 : 401; body = state.loggedIn ? state.user : {}; }
@@ -197,12 +197,12 @@ try {
   assert.deepEqual(sms.state.verified.body, { loginPhone: '010-1234-5678', challengeId: 'a'.repeat(64), code: '123456' });
   await sms.ctx.close();
 
-  // 문자로만 로그인하는 회원이 번호를 바꾸면 새 번호를 확인한 뒤 이어서 저장한다(가입 정보·내 정보)
+  // 이미 적힌 번호를 바꾸면 새 번호를 확인한 뒤 이어서 저장한다(가입 정보·내 정보)
   for (const { url, submit, email } of [
     { url: '/register?' + params, submit: '가입 완료', email: '' },
     { url: '/profile', submit: '변경사항 저장', email: 'member@example.test' },
   ]) {
-    const change = await context({ smsEnabled: true, smsOnly: true, loggedIn: true, siteKey: 'site-key', user: { ...account, email } });
+    const change = await context({ smsEnabled: true, loggedIn: true, siteKey: 'site-key', user: { ...account, email } });
     await change.ctx.route('**/api/auth/authorize**', route => route.fulfill({ contentType: 'text/html', body: 'authorized' }));
     if (url === '/profile') await change.page.setViewportSize({ width: 390, height: 844 });
     await change.page.goto(origin + url);
@@ -225,7 +225,7 @@ try {
     assert.deepEqual(change.state.saves.map(save => [save.phone, save.email]), Array(2).fill(['+821099990002', 'new@example.test']));
     await change.ctx.close();
   }
-  console.log('Browser: SMS-only members confirm a new phone number before it is saved, on signup and profile.');
+  console.log('Browser: a changed phone number is confirmed by SMS before it is saved, on signup and profile.');
 
   const smsOff = await context();
   await smsOff.page.goto(origin + '/login');

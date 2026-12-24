@@ -92,7 +92,7 @@ export default function ProfilePage() {
   const [socialNotice, setSocialNotice] = useState<{ ok: boolean; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [profileError, setProfileError] = useState('');
-  // 문자로만 로그인하는 회원이 번호를 고치면 새 번호를 확인한 뒤 다시 저장한다
+  // 이미 적힌 번호를 고치면 새 번호를 문자로 확인한 뒤 다시 저장한다
   const [phoneToVerify, setPhoneToVerify] = useState<string | null>(null);
   const [profileSuccess, setProfileSuccess] = useState(false);
 

@@ -42,7 +42,7 @@ export class SmsAuthController {
     return { message: '로그인되었습니다.' };
   }
 
-  // 로그인한 회원의 번호 변경. 문자가 유일한 로그인 수단인 회원은 이 길로만 번호를 바꾼다(updateProfile).
+  // 로그인한 회원의 번호 변경. 이미 적힌 번호는 이 길로만 바뀐다(updateProfile).
   @Post('link/request')
   async requestLink(@Body() body: any, @Req() req: any, @Res({ passthrough: true }) res: any) {
     assertBrowserRequest(req, res);

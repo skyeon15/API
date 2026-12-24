@@ -265,25 +265,18 @@ try {
       ['01099990000', true, '', null, null, 'ACTIVE']);
     assert.equal((await signIn('01099990000')).userId, userId, '다시 들어오면 같은 회원이다');
     assert.equal(await count(), total + 1);
-    // /register 는 번호를 E.164 로 보낸다. 같은 번호면 확인 상태가 남고, 바꾸면 풀린다
+    // /register 는 번호를 E.164 로 보낸다. 같은 번호면 확인 상태가 남는다
     const form = { name: '새회원', nickname: '', email: 'new@example.test', birthDate: '1990-01-01', gender: 'U' };
     await call(browser, 'patch', '/auth/me', { ...form, phone: '+821099990000' }, 200);
     created = await row(userId);
     assert.deepEqual([created.name, created.nickname, created.phoneVerified], ['새회원', '새회원', true]);
     await call(browser, 'post', '/auth/refresh', {}, 201);
-    // 문자가 유일한 로그인 수단이면 새 번호를 확인해야 바뀐다. 거절되면 다른 칸도 저장하지 않는다
+    // 새 번호를 확인해야 바뀐다. 거절되면 다른 칸도 저장하지 않는다
     const refused = await call(browser, 'patch', '/auth/me', { ...form, name: '바뀜', phone: '+821099990002' }, 409);
     assert.equal(refused.body.code, 'PHONE_VERIFICATION_REQUIRED');
     assert.match((await call(browser, 'patch', '/auth/me', { phone: '+14155550123' }, 400)).body.message, /국내 휴대폰/);
     created = await row(userId);
     assert.deepEqual([created.phone, created.phoneVerified, created.name], ['01099990000', true, '새회원']);
-    // 이메일 로그인을 연결한 회원은 확인 없이 바꾸고, 확인 상태만 풀린다
-    await seedSource.query(`UPDATE users SET "loginEmail" = 'new@example.test' WHERE id = $1`, [userId]);
-    await call(browser, 'patch', '/auth/me', { ...form, phone: '+821099990002' }, 200);
-    created = await row(userId);
-    assert.deepEqual([created.phone, created.phoneVerified], ['01099990002', false]);
-    assert.ok(created.metadata.phoneChangedAt);
-    await signIn('01099990002', 404);
   }
 
   // 확인되지 않은 번호의 계정만 있으면 들여보내지도 새로 가입시키지도 않는다
@@ -324,7 +317,7 @@ try {
   const admin = await member({ phone: '01055550001', metadata: imported(), roles: '{USER,ADMIN}' });
   assert.match((await signIn('01055550001', 403)).response.body.message, /관리자/);
   assert.equal((await row(admin)).phoneVerified, false);
-  passed('회원: 0명이면 가입(번호를 바꾸면 확인 해제), 미확인 번호 제외, 중복 번호 거절, 정지·탈퇴 401, 관리자 403');
+  passed('회원: 0명이면 가입, 미확인 번호 제외, 중복 번호 거절, 정지·탈퇴 401, 관리자 403');
 
   // 발송 응답은 회원 상태와 무관하게 같다
   const shapes = new Set();
@@ -336,33 +329,38 @@ try {
   assert.equal(shapes.size, 1);
   passed('발송 응답: 가입·중복·정지·관리자 여부가 드러나지 않는다');
 
-  // ── 이관 뒤 번호 변경 ──
+  // ── 번호를 직접 적는 경우 ──
   {
-    const id = await member({ phone: '01066660001', metadata: imported(), loginEmail: 'i1@example.test' });
     const browser = client();
-    browser.jar.set('access_token', jwt.sign({ sub: id }));
-    await call(browser, 'patch', '/auth/me', { phone: '010-6666-0001', company: '회사' }, 200); // 같은 번호는 변경이 아니다
-    assert.equal((await row(id)).metadata.phoneChangedAt, undefined);
-    await call(browser, 'patch', '/auth/me', { phone: '010-6666-0002', metadata: { memberImports: [] }, phoneVerified: true }, 200);
-    let after = await row(id);
-    assert.deepEqual([after.phone, after.phoneVerified], ['01066660002', false]);
-    assert.ok(after.metadata.phoneChangedAt);
-    assert.equal(after.metadata.memberImports.length, 1, '이관 표식은 남는다');
-    await signIn('01066660002', 404); // 새로 적은 번호의 주인은 들어가지 못한다
-    await call(browser, 'patch', '/auth/me', { phone: '010-6666-0001' }, 200);
-    await signIn('01066660001', 404); // 되돌려 적어도 본인이 적은 번호다
-    // metadata 가 비어 있던 회원과, 문자로 확인한 뒤 번호를 바꾼 회원
-    const plain = await member({ phone: '01066660003', verified: true, loginEmail: 'i2@example.test' });
-    browser.jar.set('access_token', jwt.sign({ sub: plain }));
-    await call(browser, 'patch', '/auth/me', { phone: '010-6666-0004' }, 200);
-    after = await row(plain);
-    assert.equal(after.phoneVerified, false);
-    assert.ok(after.metadata.phoneChangedAt);
-    await signIn('01066660004', 404);
+    // 이미 번호가 있으면 다른 로그인 수단이 있어도, 확인 전 번호여도 문자 확인 없이는 바뀌지 않는다
+    const linked = await member({ phone: '01066660001', metadata: imported(), loginEmail: 'i1@example.test' });
+    const social = await member({ phone: '01066660003' });
+    await seedSource.query(`INSERT INTO user_social_accounts ("userId", provider, "providerUserId") VALUES ($1, 'kakao', 'k-phone')`, [social]);
+    for (const id of [linked, social]) {
+      browser.jar.set('access_token', jwt.sign({ sub: id }));
+      const before = await row(id);
+      await call(browser, 'patch', '/auth/me', { phone: before.phone, company: '회사' }, 200); // 같은 번호는 변경이 아니다
+      const refused = await call(browser, 'patch', '/auth/me',
+        { phone: '010-6666-0002', company: '바뀜', metadata: { memberImports: [] }, phoneVerified: true }, 409);
+      assert.equal(refused.body.code, 'PHONE_VERIFICATION_REQUIRED');
+      assert.match((await call(browser, 'patch', '/auth/me', { phone: '+14155550123' }, 400)).body.message, /국내 휴대폰/);
+      const after = await row(id);
+      assert.deepEqual([after.phone, after.company, after.phoneVerified, after.metadata], [before.phone, '회사', before.phoneVerified, before.metadata]);
+    }
+    // 비어 있던 번호는 해외 번호까지 바로 적을 수 있지만 확인된 번호가 아니다
+    for (const phone of ['+14155550123', '01066660004']) {
+      const id = await member({ phone: null, metadata: imported(), loginEmail: `first${phone.slice(-4)}@example.test` });
+      browser.jar.set('access_token', jwt.sign({ sub: id }));
+      await call(browser, 'patch', '/auth/me', { phone }, 200);
+      const after = await row(id);
+      assert.deepEqual([after.phone, after.phoneVerified, after.metadata.memberImports.length], [phone, false, 1]);
+      assert.ok(after.metadata.phoneChangedAt);
+    }
+    await signIn('01066660004', 404); // 적은 번호의 주인은 들어가지 못한다
   }
-  passed('번호 변경: 이관 회원이 번호를 고치면 표식은 남고 문자 로그인 대상에서 빠진다');
+  passed('직접 입력: 이미 적힌 번호는 누구도 확인 없이 못 바꾸고, 처음 적는 번호는 미확인으로 저장된다');
 
-  // ── 문자가 유일한 로그인 수단인 회원의 번호 변경 ──
+  // ── 문자 확인을 거친 번호 변경 ──
   {
     await reset();
     const id = await member({ phone: '01067770001', metadata: imported() });
@@ -408,13 +406,8 @@ try {
     await seedSource.query(`UPDATE users SET status = 'BLOCKED' WHERE id = $1`, [id]);
     await confirm(browser, payload, 401);
     assert.equal((await row(id)).phone, '01067770002');
-    // 소셜이 연결된 회원은 확인 없이 바꾼다
-    const social = await member({ phone: '01067770005', verified: true });
-    await seedSource.query(`INSERT INTO user_social_accounts ("userId", provider, "providerUserId") VALUES ($1, 'kakao', 'k-phone')`, [social]);
-    await call(session(social), 'patch', '/auth/me', { phone: '010-6777-0006' }, 200);
-    assert.equal((await row(social)).phoneVerified, false);
   }
-  passed('유일한 수단이 문자인 회원: 새 번호 확인 뒤에만 변경, 용도·회원·번호 묶음, 중복 번호·정지 거절, 새 번호로 재로그인');
+  passed('번호 변경: 새 번호 확인 뒤에만 변경, 용도·회원·번호 묶음, 중복 번호·정지 거절, 새 번호로 재로그인');
 
   // ── 세션 ──
   {

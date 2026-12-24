@@ -54,7 +54,7 @@ function RegisterForm() {
   // 국가는 저장 형식(국내 표기 / E.164)을 가르므로 따로 받는다.
   const [country, setCountry] = useState<CountryCode>(DEFAULT_COUNTRY);
   const e164 = toE164(country, form.phone);
-  // 문자로만 로그인하는 회원이 번호를 고치면 새 번호를 확인한 뒤 다시 저장한다
+  // 이미 적힌 번호를 고치면 새 번호를 문자로 확인한 뒤 다시 저장한다
   const [phoneToVerify, setPhoneToVerify] = useState<string | null>(null);
 
   // 주소: 국내는 다음 우편번호(도로명주소·5자리 우편번호가 정확하다), 그 밖의 나라는

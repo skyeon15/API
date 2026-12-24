@@ -608,8 +608,8 @@ export class AuthService {
     }
 
     // 전화번호는 연락처 필드다. 직접 입력한 번호로는 문자 로그인이 되지 않는다(isPhoneTrusted).
-    // 본인이 자유롭게 고칠 수 있고, 형식 정규화와 중복 확인만 한다. 단, 문자가 유일한 로그인 수단이면
-    // 미확인 번호로 바꾸는 순간 다시 들어올 길이 없어지므로 새 번호를 확인한 뒤에만 바꾼다(changeVerifiedPhone).
+    // 이미 번호가 있으면 새 번호를 문자로 확인한 뒤에만 바꾼다(changeVerifiedPhone). 비어 있던 번호를 처음 적는
+    // 것은 여기서 받는다 — 문자를 국내로만 보낼 수 있어, 막으면 해외 회원이 가입을 끝내지 못한다.
     // 직접 입력한 번호는 출처가 확인되지 않았으므로 phoneVerified=false 로 내린다 —
     // 알림톡·결제처럼 «주인이 확인된 번호»가 필요한 곳은 그 컬럼을 봐야 한다.
     if (data.phone !== undefined) {
@@ -621,10 +621,10 @@ export class AuthService {
       const current = await this.getUserById(userId);
       if (phone !== current.phone) {
         await this.assertPhoneNotTaken(userId, phone);
-        if (!current.loginEmail && !(await this.socialAccountRepo.existsBy({ userId }))) {
+        if (current.phone) {
           if (!parseKoreanMobile(phone)) {
             throw new BadRequestException(
-              '지금은 문자로만 로그인할 수 있어 국내 휴대폰 번호로만 바꿀 수 있습니다. 다른 번호를 쓰려면 소셜 계정이나 이메일 로그인을 먼저 연결해주세요.',
+              '전화번호를 바꾸려면 문자 확인이 필요해 국내 휴대폰 번호로만 바꿀 수 있습니다. 해외 번호로 바꾸려면 고객센터에 문의해주세요.',
             );
           }
           throw new ConflictException({
