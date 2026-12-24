@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Test } from '@nestjs/testing';
-import { JwtModule } from '@nestjs/jwt';
+import { JwtModule, JwtService } from '@nestjs/jwt';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -142,6 +142,21 @@ try {
       assert.ok(!(res.headers['set-cookie'] ?? []).some(c => c.startsWith('access_token=')));
     }
     assert.equal(profileCalls.length, before, 'a rejected callback must not reach the provider');
+    // A rejected callback still returns to the login screen it started from, SSO query included, but never signs in.
+    const sso = await begin(`https://platform.example/login?client_id=svc&redirect_uri=${encodeURIComponent('https://svc.example/cb')}&state=s1`);
+    const jwt = app.get(JwtService);
+    const { exp, iat, ...claims } = jwt.decode(sso.cookie.slice('social_state='.length));
+    const expired = `social_state=${jwt.sign(claims, { expiresIn: -1 })}`;
+    for (const [state, cookie] of [[sso.state, expired], [theirs.state, sso.cookie]]) {
+      const res = await http.get(`/auth/${provider}/callback`).query({ code: 'c', state }).set(forwarded).set('Cookie', cookie).expect(302);
+      const back = new URL(res.headers.location);
+      assert.equal(back.origin + back.pathname, 'https://platform.example/login');
+      assert.equal(back.searchParams.get('client_id'), 'svc');
+      assert.equal(back.searchParams.get('state'), 's1');
+      assert.equal(back.searchParams.get('social_error'), 'expired');
+      assert.ok(!(res.headers['set-cookie'] ?? []).some(c => c.startsWith('access_token=')));
+    }
+    assert.equal(profileCalls.length, before);
     // Open redirect: anything outside the platform falls back to the profile page.
     for (const bad of ['https://evil.example/x', '//evil.example', '/\\evil.example', 'javascript:alert(1)',
       'https://platform.example.evil.example/', 'https://platform.example@evil.example/']) {

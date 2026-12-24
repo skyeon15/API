@@ -45,7 +45,7 @@ import {
 import { resolveApiBaseUrl } from '../common/utils/request-url.util.js';
 import { resolvePostLogoutRedirect } from './post-logout-redirect.util.js';
 import { COOKIE_OPTIONS, setSessionCookies } from './session-cookie.util.js';
-import { consumeSocialState, issueSocialState } from './social-state.util.js';
+import { consumeSocialState, issueSocialState, startedLoginUrl } from './social-state.util.js';
 import { LegalConsentsService } from '../legal/legal-consents.service.js';
 
 
@@ -486,9 +486,11 @@ export class AuthController {
     }
   }
 
-  /** 이 브라우저가 시작하지 않았거나 10분이 지난 콜백. 로그인시키지 않고 다시 시작하게 한다. */
-  private socialStateExpired(res: any) {
-    return res.redirect(`${CONFIG.WEB_URL}/login?social_error=expired`);
+  /** 이 브라우저가 시작하지 않았거나 10분이 지난 콜백. 로그인시키지 않고, SSO 파라미터를 지닌 채 다시 시작하게 한다. */
+  private socialStateExpired(req: any, res: any) {
+    const target = startedLoginUrl(this.jwtService, req) ?? new URL(`${CONFIG.WEB_URL}/login`);
+    target.searchParams.set('social_error', 'expired');
+    return res.redirect(target.toString());
   }
 
 
@@ -516,7 +518,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: any,
   ) {
     const finalRedirect = consumeSocialState(this.jwtService, req, res, SocialProvider.KAKAO, state);
-    if (!finalRedirect) return this.socialStateExpired(res);
+    if (!finalRedirect) return this.socialStateExpired(req, res);
     const callbackUrl = `${resolveApiBaseUrl(req)}/auth/kakao/callback`;
 
     const profile = await this.authService.getKakaoProfile(code, callbackUrl);
@@ -568,7 +570,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: any,
   ) {
     const finalRedirect = consumeSocialState(this.jwtService, req, res, SocialProvider.NAVER, state);
-    if (!finalRedirect) return this.socialStateExpired(res);
+    if (!finalRedirect) return this.socialStateExpired(req, res);
     const profile = await this.authService.getNaverProfile(code, state);
     if (await this.handleSocialLink(req, res, SocialProvider.NAVER, profile)) return;
     const user = await this.socialUserOrNotice(res, SocialProvider.NAVER, profile, finalRedirect);
@@ -618,7 +620,7 @@ export class AuthController {
     @Res({ passthrough: true }) res: any,
   ) {
     const finalRedirect = consumeSocialState(this.jwtService, req, res, SocialProvider.GOOGLE, state);
-    if (!finalRedirect) return this.socialStateExpired(res);
+    if (!finalRedirect) return this.socialStateExpired(req, res);
     const callbackUrl = `${resolveApiBaseUrl(req)}/auth/google/callback`;
 
     const profile = await this.authService.getGoogleProfile(code, callbackUrl);

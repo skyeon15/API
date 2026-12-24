@@ -14,6 +14,8 @@ import { COOKIE_OPTIONS } from './session-cookie.util.js';
 const STATE_COOKIE = 'social_state';
 const STATE_TYPE = 'social-state';
 const STATE_TTL_SEC = 10 * 60;
+// 쿠키는 더 오래 둔다 — 10분이 지나 로그인은 거절해도 시작한 로그인 화면으로는 돌려보낸다(`startedLoginUrl`)
+const COOKIE_TTL_SEC = 60 * 60;
 
 /** 플랫폼 자신의 주소만 허용한다. 그 밖에는 내 정보 화면으로 보낸다. */
 export function safeSocialRedirect(req: any, redirect: unknown): string {
@@ -43,7 +45,7 @@ export function issueSocialState(
     { typ: STATE_TYPE, provider, state, redirect: safeSocialRedirect(req, redirect) },
     { expiresIn: STATE_TTL_SEC },
   );
-  res.cookie(STATE_COOKIE, token, { ...COOKIE_OPTIONS, maxAge: STATE_TTL_SEC * 1000 });
+  res.cookie(STATE_COOKIE, token, { ...COOKIE_OPTIONS, maxAge: COOKIE_TTL_SEC * 1000 });
   return state;
 }
 
@@ -66,6 +68,21 @@ export function consumeSocialState(
       payload.state === state
       ? payload.redirect
       : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 거절된 콜백이 돌아갈 로그인 화면 주소(어느 서비스로 로그인 중이었는지가 쿼리에 있다). 모르면 null.
+ * 🔴 로그인시키는 근거로 쓰지 않는다 — 만료를 보지 않는다.
+ */
+export function startedLoginUrl(jwt: JwtService, req: any): URL | null {
+  try {
+    const payload: any = jwt.verify(req.cookies?.[STATE_COOKIE], { ignoreExpiration: true });
+    if (payload?.typ !== STATE_TYPE) return null;
+    const url = new URL(payload.redirect);
+    return url.pathname === '/login' ? url : null;
   } catch {
     return null;
   }
