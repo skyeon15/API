@@ -43,6 +43,7 @@ import {
   type AccessTokenPayload,
 } from '../common/utils/session-token.util.js';
 import { resolveApiBaseUrl } from '../common/utils/request-url.util.js';
+import { serviceIconOf } from './service-icon.util.js';
 import { resolvePostLogoutRedirect } from './post-logout-redirect.util.js';
 import { COOKIE_OPTIONS, setSessionCookies } from './session-cookie.util.js';
 import { consumeSocialState, issueSocialState, startedLoginUrl } from './social-state.util.js';
@@ -298,6 +299,17 @@ export class AuthController {
     });
     if (!client) throw new BadRequestException('Client not found');
     return client;
+  }
+
+  /** 로그인·내 정보 화면의 서비스 로고. 등록한 로고 → 서비스 파비콘 → 파란대나무숲 CI 순서로 보낸다 */
+  @Get('client/:clientId/logo')
+  @ApiExcludeEndpoint()
+  async getClientLogo(@Param('clientId') clientId: string, @Res() res: any) {
+    const client = await this.oauthClientRepo.findOneBy({ clientId });
+    const logo =
+      client && (client.logoUrl || (await serviceIconOf(client.redirectUris ?? [])));
+    res.setHeader('Cache-Control', `public, max-age=${logo ? 3600 : 300}`);
+    return res.redirect(logo || `${CONFIG.WEB_URL}/favicon.svg`);
   }
 
   /**

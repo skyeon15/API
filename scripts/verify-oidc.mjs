@@ -322,6 +322,51 @@ try {
   response = await logout({ client_id: 'multi', post_logout_redirect_uri: 'http://localhost:3000/out' }, null).expect(302);
   assert.equal(response.headers.location, 'http://localhost:3000/out');
 
+  // ── Service logo: registered logo → site favicon → platform CI ──────────
+  {
+    const ci = 'https://platform.example/favicon.svg';
+    const png = () => new Response('png', { headers: { 'content-type': 'image/png' } });
+    const page = (html) => new Response(html, { headers: { 'content-type': 'text/html' } });
+    const sites = {
+      'https://sharp.example/': () => page('<link rel="icon" href="/small.png" sizes="16x16"><link rel="apple-touch-icon" href="/apple.png"><link rel="shortcut icon" href="/mark.svg?v=1&amp;x=2"><link rel="stylesheet" href="/x.css">'),
+      'https://sharp.example/mark.svg?v=1&x=2': png,
+      // The best candidate is an HTML "not found" page served with 200, the next one is empty.
+      'https://broken.example/': () => page('<link rel="icon" href="/gone.svg"><link rel="apple-touch-icon" href="/empty.png"><link rel="icon" href="//cdn.example/ok.png" sizes="32x32">'),
+      'https://broken.example/gone.svg': () => page('nope'),
+      'https://broken.example/empty.png': () => new Response('', { headers: { 'content-type': 'image/png' } }),
+      'https://cdn.example/ok.png': png,
+      'https://plain.example/': () => page('<h1>no link</h1>'),
+      'https://plain.example/favicon.ico': png,
+      'https://none.example/': () => page('<link rel="icon" href="javascript:alert(1)"><link rel="icon" href="http://none.example/a.png">'),
+    };
+    const fetched = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      fetched.push(url);
+      assert.ok(init.dispatcher, 'service pages are fetched only through publicFetch');
+      return (sites[url] ?? (() => new Response('', { status: 404 })))();
+    };
+    try {
+      const add = (clientId, redirectUris, logoUrl) => clients.push({ clientId, clientSecret: 'x', redirectUris, logoUrl });
+      add('own', ['https://sharp.example/cb'], 'https://own.example/logo.png');
+      add('sharp', ['http://sharp.example/cb', 'https://localhost:3000/cb', 'https://server/cb', 'https://team.cloudflareaccess.com/cb', 'https://sharp.example/cb']);
+      add('broken', ['https://broken.example/cb']);
+      add('plain', ['https://plain.example/cb']);
+      add('none', ['https://none.example/cb']);
+      const logoOf = async (id) => (await http.get(`/auth/client/${id}/logo`).expect(302)).headers.location;
+      assert.equal(await logoOf('own'), 'https://own.example/logo.png');
+      assert.deepEqual(fetched, []);
+      assert.equal(await logoOf('sharp'), 'https://sharp.example/mark.svg?v=1&x=2');
+      assert.deepEqual(fetched, ['https://sharp.example/', 'https://sharp.example/mark.svg?v=1&x=2']);
+      assert.equal(await logoOf('sharp'), 'https://sharp.example/mark.svg?v=1&x=2');
+      assert.equal(fetched.length, 2, 'the found icon is remembered');
+      assert.equal(await logoOf('broken'), 'https://cdn.example/ok.png');
+      assert.equal(await logoOf('plain'), 'https://plain.example/favicon.ico');
+      assert.equal(await logoOf('none'), ci);
+      assert.equal(await logoOf('unknown'), ci);
+    } finally { globalThis.fetch = realFetch; }
+  }
+
   // ── Key formats: escaped newlines and base64-wrapped PEM give the same key ──
   const kid = jwks.keys[0].kid;
   for (const value of [pem.replace(/\n/g, '\\n'), Buffer.from(pem).toString('base64'), rsa.privateKey.export({ type: 'pkcs1', format: 'pem' })]) {
