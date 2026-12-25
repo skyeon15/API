@@ -4,6 +4,8 @@ import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../hooks/useAuth';
 import { apiFetch } from '@/lib/api';
+import { recordLegalConsent, useLegalNotice } from '../../hooks/useLegalNotice';
+import { LegalNoticeLinks } from '@/components/legal-notice-links';
 import { CONFIG } from '@/lib/constants';
 import { isProfileComplete, PHONE_VERIFICATION_REQUIRED } from '@/lib/profile';
 import { PhoneChangeDialog } from '@/components/email-code-form';
@@ -61,6 +63,8 @@ function RegisterForm() {
   // Stripe Address Element. 해외 주소는 국가별 필수 항목이 달라 Stripe 의 완료 판정을 그대로 쓴다.
   const [overseasAddress, setOverseasAddress] = useState(false);
   const [overseasComplete, setOverseasComplete] = useState(false);
+
+  const legalDocuments = useLegalNotice(searchParams.get('client_id'));
 
   // 로그인 화면으로 되돌아가도 어느 서비스로 로그인 중이었는지(OIDC 파라미터)를 잃지 않는다
   const loginPath = searchParams.toString() ? `/login?${searchParams.toString()}` : '/login';
@@ -190,8 +194,13 @@ function RegisterForm() {
         );
         return;
       }
+      const consent = await recordLegalConsent(legalDocuments, 'signup');
+      if (!consent.ok) {
+        setError('약관 동의를 저장하지 못했습니다. 잠시 후 다시 시도해주세요.');
+        return;
+      }
+      // 이동은 위의 effect 가 한다(회원 정보가 채워진 것을 보고). 여기서도 부르면 두 번 이동해 하나가 끊긴다
       await refresh();
-      goToDestination();
     } catch {
       setError('가입 정보 저장에 실패했습니다. 잠시 후 다시 시도해주세요.');
     } finally {
@@ -408,23 +417,7 @@ function RegisterForm() {
 
             <p className="text-xs text-center text-muted-foreground leading-relaxed">
               가입 완료 시{' '}
-              <a
-                href="/terms"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline hover:text-foreground"
-              >
-                이용약관
-              </a>
-              {' 및 '}
-              <a
-                href="/privacy"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline hover:text-foreground"
-              >
-                개인정보처리방침
-              </a>
+              <LegalNoticeLinks documents={legalDocuments} />
               에 동의하는 것으로 간주되며, 입력하신 정보는 해당 방침에 따라 처리됩니다.
             </p>
           </form>

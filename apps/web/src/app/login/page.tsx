@@ -3,7 +3,9 @@
 import { Suspense, useState, useEffect } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../hooks/useAuth';
+import { clearLoginNotice, flushLoginNotice, markLoginNotice, useLegalNotice } from '../../hooks/useLegalNotice';
 import { CONFIG } from '@/lib/constants';
+import { LegalNoticeLinks } from '@/components/legal-notice-links';
 import { EmailCodeForm, SmsCodeForm } from '@/components/email-code-form';
 import { isProfileComplete } from '@/lib/profile';
 import { resolvePostAuthDestination, safeInternalPath } from '@/lib/auth-redirect';
@@ -45,6 +47,7 @@ function LoginForm() {
   const searchParams = useSearchParams();
 
   const clientId = searchParams.get('client_id');
+  const legalDocuments = useLegalNotice(clientId);
   const redirectPath = safeInternalPath(searchParams.get('redirect'), '/profile');
 
   // 1. 클라이언트 정보(브랜딩) 가져오기
@@ -73,7 +76,13 @@ function LoginForm() {
 
   // 2. 로그인 성공 시 처리
   useEffect(() => {
-    if (authLoading || !user) return;
+    if (authLoading) return;
+    if (!user) {
+      // 끝내지 못한 로그인에서 남은 것은 버린다
+      if (searchParams.get('social_error')) clearLoginNotice();
+      return;
+    }
+    flushLoginNotice();
 
     // 필수정보(가입 완료) 미입력 시 가입 정보 입력 페이지로 유도 (OIDC 파라미터 보존)
     if (!isProfileComplete(user)) {
@@ -94,7 +103,14 @@ function LoginForm() {
     }
   }, [user, authLoading, searchParams, router]);
 
+  // 코드 인증이 끝난 때. 아래 안내를 보고 로그인한 것이므로 약관 동의를 함께 적는다
+  const handleCodeSuccess = async () => {
+    markLoginNotice(legalDocuments);
+    await refresh();
+  };
+
   const handleSocialLogin = (provider: string) => {
+    markLoginNotice(legalDocuments);
     // 소셜 로그인 후 다시 이 페이지로 돌아오도록 설정 (redirect 파라미터 유지)
     const returnUrl = new URL(window.location.href);
     returnUrl.searchParams.set('redirect', redirectPath);
@@ -156,7 +172,7 @@ function LoginForm() {
           <div className="flex items-center gap-3 text-xs text-muted-foreground">
             <div className="h-px flex-1 bg-border" />또는 {codeMethod === 'sms' ? '휴대폰 문자' : '이메일'}로 로그인<div className="h-px flex-1 bg-border" />
           </div>
-          {codeMethod === 'sms' ? <SmsCodeForm onSuccess={refresh} /> : <EmailCodeForm onSuccess={refresh} />}
+          {codeMethod === 'sms' ? <SmsCodeForm onSuccess={handleCodeSuccess} /> : <EmailCodeForm onSuccess={handleCodeSuccess} />}
           {smsEnabled && (
             <Button
               variant="outline"
@@ -170,23 +186,7 @@ function LoginForm() {
           {/* 의면적 동의 고지 */}
           <p className="text-xs text-center text-muted-foreground leading-relaxed">
             로그인 시{' '}
-            <a
-              href="/terms"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline hover:text-foreground"
-            >
-              이용약관
-            </a>
-            {' 및 '}
-            <a
-              href="/privacy"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline hover:text-foreground"
-            >
-              개인정보처리방침
-            </a>
+            <LegalNoticeLinks documents={legalDocuments} />
             에 동의하는 것으로 간주됩니다.
           </p>
         </CardContent>

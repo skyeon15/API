@@ -78,6 +78,18 @@ try {
         }
       } else if (endpoint === '/auth/email/link' && req.method() === 'DELETE') {
         state.user.loginEmail = null; body = { message: '해제되었습니다.' };
+      } else if (endpoint === '/legal/documents') {
+        body = { services: [{ id: 'hapbbi', name: '햅삐플랜', documents: [
+          { id: 'terms', title: '이용약관', kind: 'agree', merged: false },
+          { id: 'privacy', title: '개인정보처리방침', kind: 'notice', merged: true },
+        ] }] };
+      } else if (endpoint === '/legal/consents' && req.method() === 'POST') {
+        (state.consents ??= []).push(req.postDataJSON());
+        status = state.consentStatus ?? 201; body = { ok: true };
+      } else if (endpoint === '/legal/consents') {
+        body = { marketing: [], marketingPrompt: { service: 'park050', serviceName: '주차안심 050', label: '혜택 수신' } };
+      } else if (endpoint === '/legal/marketing') {
+        (state.marketing ??= []).push(req.postDataJSON()); status = 201;
       } else if (endpoint.startsWith('/auth/client/')) body = { clientId: 'demo', clientName: '연동 서비스' };
       else body = [];
       await route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -253,6 +265,72 @@ try {
   assert.equal(back.searchParams.has('social_error') || back.searchParams.has('methods'), false);
   await exists.ctx.close();
   console.log('Browser: a duplicate social signup names the existing login method and keeps SSO parameters.');
+
+  // 약관 동의 기록: 안내를 보고 누른 때만, 보여 준 문서만 적는다
+  const platformDocs = [{ service: 'platform', document: 'terms' }, { service: 'platform', document: 'privacy' }];
+  const authorizeStub = ctx => ctx.route('**/api/auth/authorize**', route => route.fulfill({ contentType: 'text/html', body: 'authorized' }));
+  const toAuthorize = url => url.pathname === '/api/auth/authorize';
+  const hapbbiParams = new URLSearchParams({ ...Object.fromEntries(params), client_id: 'hapbbi' });
+
+  const social = await context();
+  await authorizeStub(social.ctx);
+  await social.ctx.route('**/api/auth/kakao**', async route => { // 카카오를 다녀와 로그인된 것으로 친다
+    social.state.loggedIn = true;
+    await route.fulfill({ status: 302, headers: { location: new URL(route.request().url()).searchParams.get('redirect') } });
+  });
+  await social.page.goto(origin + '/login?' + hapbbiParams);
+  const ownTerms = social.page.getByRole('link', { name: '햅삐플랜 이용약관' });
+  await ownTerms.waitFor();
+  assert.equal(await ownTerms.getAttribute('href'), '/legal/hapbbi/terms');
+  await social.page.getByRole('button', { name: '카카오로 시작하기' }).click();
+  await social.page.waitForURL(toAuthorize);
+  assert.deepEqual(social.state.consents, [{
+    documents: [platformDocs[0], { service: 'hapbbi', document: 'terms' }, platformDocs[1]], method: 'login',
+  }]);
+  // 이미 로그인돼 있어 안내를 보지 않고 지나가면 적지 않는다
+  await social.page.goto(origin + '/login?' + hapbbiParams);
+  await social.page.waitForURL(toAuthorize);
+  assert.equal(social.state.consents.length, 1);
+  await social.ctx.close();
+
+  // 기록이 실패해도 로그인은 막지 않는다
+  const unrecorded = await context({ consentStatus: 500 });
+  await unrecorded.page.goto(origin + '/login');
+  await unrecorded.page.getByLabel('이메일', { exact: true }).fill('member@example.test');
+  await unrecorded.page.getByRole('button', { name: '인증코드 받기', exact: true }).click();
+  await unrecorded.page.getByLabel('6자리 인증코드').fill('123456');
+  await unrecorded.page.getByRole('button', { name: '이메일로 로그인', exact: true }).click();
+  await unrecorded.page.waitForURL(origin + '/profile');
+  assert.deepEqual(unrecorded.state.consents, [{ documents: platformDocs, method: 'login' }]);
+  await unrecorded.ctx.close();
+
+  // 가입 완료·서비스 첫 연결은 적힌 뒤에만 넘어간다
+  const joining = await context({ loggedIn: true, consentStatus: 500, user: { ...account, email: '' } });
+  await authorizeStub(joining.ctx);
+  await joining.page.goto(origin + '/register?' + params);
+  await joining.page.locator('#email').fill('new@example.test');
+  await joining.page.getByRole('button', { name: '가입 완료', exact: true }).click();
+  await joining.page.getByText('약관 동의를 저장하지 못했습니다.', { exact: false }).waitFor();
+  joining.state.consentStatus = 201;
+  await joining.page.getByRole('button', { name: '가입 완료', exact: true }).click();
+  await joining.page.waitForURL(toAuthorize);
+  assert.deepEqual(joining.state.consents.at(-1), { documents: platformDocs, method: 'signup' });
+  await joining.ctx.close();
+
+  const connecting = await context({ loggedIn: true });
+  await authorizeStub(connecting.ctx);
+  await connecting.page.goto(origin + '/consent?' + new URLSearchParams({ ...Object.fromEntries(params), client_id: 'park050' }));
+  await connecting.page.getByRole('checkbox', { name: '(필수) 이용약관' }).check();
+  await connecting.page.getByRole('checkbox', { name: '(필수) 개인정보처리방침' }).check();
+  assert.equal(connecting.state.consents, undefined);
+  await connecting.page.getByRole('button', { name: '계속', exact: true }).click();
+  await connecting.page.waitForURL(toAuthorize);
+  assert.deepEqual(connecting.state.consents, [{
+    documents: [platformDocs[0], { service: 'park050', document: 'privacy' }], method: 'sso_connect',
+  }]);
+  assert.equal(connecting.state.marketing[0].agreed, false);
+  await connecting.ctx.close();
+  console.log('Browser: terms consent is recorded only for documents shown and acted on.');
 
   const disabled = await context({ enabled: false });
   await disabled.page.goto(origin + '/login');

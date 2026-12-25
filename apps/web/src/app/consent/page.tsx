@@ -3,12 +3,13 @@
 // 마케팅 수신 동의 화면. 수신 동의를 받는 서비스에 처음 연결할 때 API 의 `/auth/authorize` 가
 // 이리로 보낸다. 답(거절 포함)을 적은 뒤 같은 authorize 주소로 되돌아가면 코드가 나간다.
 // 🔴 미리 체크해 두지 않는다 — 광고 수신은 본인이 직접 눌러야 유효한 동의다. 대신 «모두 동의»로 한 번에 켠다.
-// 약관·방침도 같은 모양의 줄로 보여주고 체크해야 넘어가지만, 서버에 적는 것은 수신 동의뿐이다.
+// 약관·방침도 같은 모양의 줄로 보여주고 체크해야 넘어간다. 체크한 문서와 판을 먼저 적고 수신 동의를 적는다.
 // 🔴 이 화면은 redirect_uri 로 직접 보내지 않는다 — 검증은 authorize 가 한다.
 
 import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '../../hooks/useAuth';
+import { recordLegalConsent } from '../../hooks/useLegalNotice';
 import { CONFIG } from '@/lib/constants';
 import { apiFetch } from '@/lib/api';
 import { resolvePostAuthDestination } from '@/lib/auth-redirect';
@@ -133,6 +134,17 @@ function ConsentForm() {
     setSubmitting(true);
     setError('');
     try {
+      const consent = await recordLegalConsent(
+        [
+          { service: 'platform', document: 'terms' },
+          { service: marketing.service, document: 'privacy' },
+        ],
+        'sso_connect',
+      );
+      if (!consent.ok) {
+        setError('선택을 저장하지 못했습니다. 잠시 후 다시 시도해주세요.');
+        return;
+      }
       const res = await apiFetch(`${API_BASE}/legal/marketing`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
