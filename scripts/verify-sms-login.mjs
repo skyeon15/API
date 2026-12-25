@@ -195,6 +195,18 @@ try {
     }
     await verify(browser, payload, 400); // 1회용
   }
+  {
+    // 약관 동의 기록: 실제 표에 한 번만 적히고 다시 보내도 처음 기록이 남는다
+    const { browser } = await signIn('01011110001');
+    const documents = [{ service: 'platform', document: 'terms' }, { service: 'park050', document: 'privacy' }];
+    await call(browser, 'post', '/legal/consents', { documents, method: 'login' }, 201);
+    const consents = () => seedSource.query('SELECT * FROM legal_consents WHERE "userId" = $1 ORDER BY document', [alice]);
+    const first = await consents();
+    assert.deepEqual(first.map((r) => [r.service, r.document, r.method, r.ip]),
+      [['platform', 'privacy', 'login', '192.0.2.1'], ['platform', 'terms', 'login', '192.0.2.1']]);
+    await call(browser, 'post', '/legal/consents', { documents, method: 'signup' }, 201);
+    assert.deepEqual(await consents(), first);
+  }
   const importedLogin = await signIn('01011110002');
   assert.equal(importedLogin.userId, imp);
   assert.equal((await row(imp)).phoneVerified, true, '확인된 번호로 올린다');

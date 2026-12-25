@@ -254,6 +254,20 @@ export class LegalDocumentsService implements OnModuleInit {
     };
   }
 
+  /** 동의 기록에 적을 현행 문서와 판. 다른 문서로 합쳐졌으면 실제로 보이는 그 문서다 */
+  currentRef(serviceId: string, documentId: string) {
+    const merged = this.mergedTarget(this.findDocument(serviceId, documentId).doc);
+    const { service, doc } = merged
+      ? this.findDocument(merged.service, merged.document)
+      : this.findDocument(serviceId, documentId);
+    return {
+      service: service.id,
+      document: doc.id,
+      version: this.currentOf(doc).version,
+      kind: doc.kind,
+    };
+  }
+
   /** 마케팅 수신 동의를 받는 서비스면 그 문구 */
   marketingOf(serviceId: string) {
     const service = this.services.find((s) => s.id === serviceId);

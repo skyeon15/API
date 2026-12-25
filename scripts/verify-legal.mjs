@@ -34,6 +34,7 @@ try {
   const { LegalController } = await compiled('legal/legal.controller.js');
   const { LegalDocumentsService } = await compiled('legal/legal-documents.service.js');
   const { LegalConsentsService } = await compiled('legal/legal-consents.service.js');
+  const { LegalConsent } = await compiled('legal/entities/legal-consent.entity.js');
   const { MarketingConsent } = await compiled('legal/entities/marketing-consent.entity.js');
   const { CONFIG } = await compiled('common/constants.js');
   CONFIG.WEB_URL = 'https://platform.example';
@@ -53,12 +54,31 @@ try {
     findOne: async ({ where }) => newestFirst(marketingRows.filter((r) => matches(r, where)))[0] ?? null,
   };
 
+  // 유니크(userId, service, document, version) + ON CONFLICT DO NOTHING 의 대역
+  const consentRows = [];
+  const consentRepo = {
+    createQueryBuilder: () => {
+      let values;
+      const qb = {
+        insert: () => qb, values: (v) => { values = v; return qb; }, orIgnore: () => qb,
+        execute: async () => {
+          for (const row of values) {
+            const key = ({ userId, service, document, version }) => [userId, service, document, version].join();
+            if (!consentRows.some((r) => key(r) === key(row))) consentRows.push(row);
+          }
+        },
+      };
+      return qb;
+    },
+  };
+
   const module = await Test.createTestingModule({
     imports: [JwtModule.register({ secret: 'local-test-only-secret' })],
     controllers: [AuthController, LegalController],
     providers: [
       LegalDocumentsService,
       LegalConsentsService,
+      { provide: getRepositoryToken(LegalConsent), useValue: consentRepo },
       { provide: getRepositoryToken(MarketingConsent), useValue: marketingRepo },
       { provide: getRepositoryToken(OauthClient), useValue: {} },
       { provide: AuthService, useValue: { authorize: async () => 'issued-code' } },
@@ -127,12 +147,42 @@ try {
   await http.get('/legal/consents').expect(401);
   await http.get('/legal/consents').set('Cookie', ssoToken).expect(401);
 
-  // 약관·방침 동의는 적지 않는다 — 관문이 묻는 것은 마케팅 수신 동의 한 가지다
+  // 관문이 묻는 것은 마케팅 수신 동의 한 가지다(약관 기록이 없다고 멈춰 세우지 않는다)
   const before = await http.get('/legal/consents?service=park050').set('Cookie', session).expect(200);
   assert.equal(before.body.pending, undefined);
   assert.equal(before.body.marketingPrompt.service, 'park050');
   assert.deepEqual(before.body.marketing, []);
-  await http.post('/legal/consents').set('Cookie', session).send({}).expect(404);
+
+  // ── 약관·방침 동의 기록 ────────────────────────────────────────────
+  const consent = (body, cookie = session) => http.post('/legal/consents').set('Cookie', cookie)
+    .set('User-Agent', 'verify-agent').send(body);
+  const shown = [{ service: 'platform', document: 'terms' }, { service: 'park050', document: 'privacy' }];
+  await http.post('/legal/consents').send({ documents: shown, method: 'login' }).expect(401);
+  await consent({ documents: shown, method: 'login' }, ssoToken).expect(401);
+  for (const body of [
+    {}, { documents: [], method: 'login' }, { documents: shown }, { documents: shown, method: 'nope' },
+    { documents: [null], method: 'login' }, { documents: 'terms', method: 'login' },
+    { documents: Array(11).fill(shown[0]), method: 'login' },
+  ]) await consent(body).expect(400);
+  await consent({ documents: [...shown, { service: 'platform', document: 'nope' }], method: 'login' }).expect(404);
+  assert.equal(consentRows.length, 0, '거절된 요청은 아무것도 적지 않는다');
+
+  // 판은 화면이 보낸 값이 아니라 서버의 현행판이고, 합쳐진 방침은 실제 문서로 적는다
+  await consent({
+    documents: [{ ...shown[0], version: '1999-01-01', kind: 'x', userId: 'user-9' }, shown[1]], method: 'sso_connect',
+  }).expect(201);
+  const currentOf = (service, id) => list.body.services.find((s) => s.id === service)
+    .documents.find((d) => d.id === id).currentVersion;
+  assert.deepEqual(consentRows.map((r) => [r.userId, r.service, r.document, r.version, r.kind, r.method, r.userAgent]), [
+    ['user-1', 'platform', 'terms', currentOf('platform', 'terms'), 'agree', 'sso_connect', 'verify-agent'],
+    ['user-1', 'platform', 'privacy', currentOf('platform', 'privacy'), 'notice', 'sso_connect', 'verify-agent'],
+  ]);
+  // 같은 판은 처음 기록이 남고, 서비스 전용 약관만 늘어난다
+  await consent({ documents: [...shown, { service: 'hapbbi', document: 'terms' }], method: 'login' }).expect(201);
+  assert.deepEqual(consentRows.map((r) => [r.service, r.document, r.method]), [
+    ['platform', 'terms', 'sso_connect'], ['platform', 'privacy', 'sso_connect'], ['hapbbi', 'terms', 'login'],
+  ]);
+
 
   await http.post('/legal/marketing').set('Cookie', session)
     .send({ service: 'park050', agreed: true, method: 'nope' }).expect(400);

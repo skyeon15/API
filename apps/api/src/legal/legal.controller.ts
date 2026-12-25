@@ -21,6 +21,8 @@ import { JwtService } from '@nestjs/jwt';
 import { isSessionToken } from '../common/utils/session-token.util.js';
 import { LegalDocumentsService } from './legal-documents.service.js';
 import {
+  CONSENT_METHODS,
+  ConsentMethod,
   LegalConsentsService,
   MARKETING_METHODS,
   MarketingMethod,
@@ -93,6 +95,36 @@ export class LegalController {
         ? await this.consents.marketingPromptFor(userId, service)
         : null,
     };
+  }
+
+  /** 약관·방침 안내를 보고 누른 사실을 적는다. 화면은 보여 준 문서만 알리고 판은 서버가 정한다 */
+  @Post('consents')
+  @ApiExcludeEndpoint()
+  async recordConsents(
+    @Req() req: any,
+    @Body() body: { documents?: unknown; method?: unknown },
+  ) {
+    const userId = this.sessionUserId(req);
+    const documents = body?.documents;
+    if (
+      !Array.isArray(documents) ||
+      documents.length < 1 ||
+      documents.length > 10 ||
+      !documents.every((d) => typeof d?.service === 'string' && typeof d?.document === 'string')
+    ) {
+      throw new BadRequestException('documents 가 필요합니다.');
+    }
+    if (!CONSENT_METHODS.includes(body.method as ConsentMethod)) {
+      throw new BadRequestException('method 가 올바르지 않습니다.');
+    }
+    await this.consents.record({
+      userId,
+      documents,
+      method: body.method as ConsentMethod,
+      ip: req.ip,
+      userAgent: req.headers?.['user-agent'],
+    });
+    return { ok: true };
   }
 
   /** 수신 동의를 켜고 끈다. 동의 화면의 첫 답(`sso_connect`)과 내 정보의 수신 설정(`settings`, 철회 포함) */
