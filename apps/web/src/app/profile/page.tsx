@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { ServiceLogo } from '@/components/service-logo';
 import { scopeDetail, scopeLabel } from '@/lib/sso-scopes';
 import { openPostcodeSearch } from '@/lib/postcode';
 import {
@@ -51,7 +52,6 @@ interface Grant {
   clientId: string;
   client: {
     clientName: string;
-    logoUrl?: string;
   };
   grantedScopes: string[];
   createdAt: string;
@@ -459,9 +459,7 @@ export default function ProfilePage() {
               {grants.map((grant) => (
                 <div key={grant.clientId} className="flex items-center justify-between p-4 border rounded-lg">
                   <div className="flex items-center gap-4">
-                    <div className="w-10 h-10 bg-muted rounded-full flex items-center justify-center font-bold">
-                      {grant.client.logoUrl ? <img src={grant.client.logoUrl} className="w-full h-full rounded-full" /> : grant.client.clientName[0]}
-                    </div>
+                    <ServiceLogo clientId={grant.clientId} name={grant.client.clientName} className="w-10 h-10 shrink-0 object-contain" />
                     <div>
                       <p className="font-semibold">{grant.client.clientName}</p>
                       <div className="flex gap-1 mt-1">

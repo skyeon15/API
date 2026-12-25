@@ -332,6 +332,26 @@ try {
   await connecting.ctx.close();
   console.log('Browser: terms consent is recorded only for documents shown and acted on.');
 
+  // 서비스 로고: 서비스가 없으면 CI, 있으면 API 가 고른 그림, 그 그림이 깨지면 CI
+  const loginLogo = async (query, logo) => {
+    const { ctx, page } = await context();
+    if (logo) await ctx.route('**/api/auth/client/*/logo', route => route.fulfill(logo));
+    await page.goto(origin + '/login' + query);
+    const img = page.locator('img[alt="' + (query ? '연동 서비스' : '파란대나무숲') + '"]');
+    await img.waitFor();
+    await page.waitForFunction(el => el.complete && el.naturalWidth > 0, await img.elementHandle());
+    const src = await img.getAttribute('src');
+    assert.equal(await page.getByText('ID', { exact: true }).count(), 0);
+    if (process.env.LOGO_UI_SCREENSHOT) await page.screenshot({ path: `${process.env.LOGO_UI_SCREENSHOT}${query ? (logo ? 'service' : 'broken') : 'platform'}.png` });
+    await ctx.close();
+    return src;
+  };
+  const icon = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" rx="14" fill="#e4572e"/></svg>';
+  assert.equal(await loginLogo(''), '/favicon.svg');
+  assert.match(await loginLogo('?client_id=demo', { contentType: 'image/svg+xml', body: icon }), /\/api\/auth\/client\/demo\/logo$/);
+  assert.equal(await loginLogo('?client_id=demo'), '/favicon.svg');
+  console.log('Browser: the login logo is the platform CI by default, the service icon when given, and the CI again if it breaks.');
+
   const disabled = await context({ enabled: false });
   await disabled.page.goto(origin + '/login');
   await disabled.page.getByText('현재 이메일 인증을 사용할 수 없습니다. 다른 로그인 수단을 이용해주세요.').waitFor();

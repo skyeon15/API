@@ -544,7 +544,7 @@ export function SsoClientsSection() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-2">
-                  <Label>로고 URL (선택)</Label>
+                  <Label>로고 URL (비우면 서비스 파비콘)</Label>
                   <Input
                     value={form.logoUrl}
                     onChange={(e) =>

@@ -6,6 +6,7 @@ import { useAuth } from '../../hooks/useAuth';
 import { clearLoginNotice, flushLoginNotice, markLoginNotice, useLegalNotice } from '../../hooks/useLegalNotice';
 import { CONFIG } from '@/lib/constants';
 import { LegalNoticeLinks } from '@/components/legal-notice-links';
+import { ServiceLogo } from '@/components/service-logo';
 import { EmailCodeForm, SmsCodeForm } from '@/components/email-code-form';
 import { isProfileComplete } from '@/lib/profile';
 import { resolvePostAuthDestination, safeInternalPath } from '@/lib/auth-redirect';
@@ -32,7 +33,6 @@ function socialErrorText(params: { get(name: string): string | null }) {
 interface ClientInfo {
   clientId: string;
   clientName: string;
-  logoUrl?: string;
   primaryColor?: string;
 }
 
@@ -125,13 +125,7 @@ function LoginForm() {
     <div className="min-h-screen flex items-center justify-center bg-muted/40 p-4">
       <Card className="w-full max-w-sm">
         <CardHeader className="text-center">
-          {clientInfo?.logoUrl ? (
-            <img src={clientInfo.logoUrl} alt={clientInfo.clientName} className="h-12 mx-auto mb-4" />
-          ) : (
-            <div className="w-12 h-12 bg-primary rounded-full mx-auto mb-4 flex items-center justify-center text-white font-bold">
-              ID
-            </div>
-          )}
+          <ServiceLogo clientId={clientId} name={clientInfo?.clientName} className="h-12 max-w-full mx-auto mb-4" />
           <CardTitle className="text-2xl">
             {clientInfo ? `${clientInfo.clientName} 로그인` : '로그인'}
           </CardTitle>
